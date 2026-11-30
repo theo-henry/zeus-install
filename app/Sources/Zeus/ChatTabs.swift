@@ -235,6 +235,7 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate {
     #if DEBUG
     /// Test action: what the mode bar of this window shows.
     var modeBarState: String { strip.modeBar.state }
+    var weekCost: WeekCostView { strip.modeBar.weekCost }
     var markedTabs: [Int] { tabs.indices.filter { strip.item(of: tabs[$0])?.showsActivity == true } }
     #endif
 
@@ -721,12 +722,18 @@ final class ModeBadge: NSView {
 }
 
 /// The right side of the title bar of a chat window, for the selected tab: for an EU tab the EU data access switch of the
-/// tab's project and the EU session cost of the tab (an estimate); the EU vault lock while the vault is open; then the
-/// `Standard | EU` control, which switches the selected tab only.
+/// tab's project and the EU cost (an estimate): the bar of this week's EU spend against the weekly limit with the session
+/// cost of the tab (`WeekCostView`), or the session cost label from a Zeus Editor without the week or without any euro
+/// rate; the EU vault lock while the vault is open; then the `Standard | EU` control, which switches the selected tab only.
 /// A Standard tab shows no cost and no data access switch.
 final class ModeBarView: NSView {
     static let euGreen = NSColor(srgbRed: 31/255, green: 122/255, blue: 77/255, alpha: 1)
     private let costLabel = NSTextField(labelWithString: "")
+    /// The EU spend of this week and the session cost, in place of `costLabel` when the week and a euro rate are known.
+    let weekCost = WeekCostView()
+    /// Shows the next week at the end of this one (Sunday 24:00).
+    private var weekEndTimer: Timer?
+    private var weekEndScheduled: Date?
     /// EU data access of the selected tab's project (zeus `eu-access`): only the user turns it on or off, here.
     private let accessSwitch = NSButton(checkboxWithTitle: "EU data access", target: nil, action: nil)
     /// The EU vault (with isolation): a lock that shows that the vault is open, with a menu.
@@ -758,7 +765,7 @@ final class ModeBarView: NSView {
             .withSymbolConfiguration(.init(pointSize: 12, weight: .semibold))
         vaultButton.setAccessibilityLabel("EU vault unlocked")
         vaultButton.toolTip = "EU vault unlocked. It locks when Zeus quits."
-        for name in [EUDataAccess.changed, EuroRate.changed] {
+        for name in [EUDataAccess.changed, EuroRate.changed, EUWeekStore.changed] {
             NotificationCenter.default.addObserver(self, selector: #selector(accessChanged), name: name, object: nil)
         }
         control.segmentStyle = .rounded
@@ -768,7 +775,7 @@ final class ModeBarView: NSView {
         control.setAccessibilityLabel("Mode of this tab")
         control.toolTip = "The mode of this tab. Standard: Claude on the Claude Team plan. EU: Claude on Google Vertex AI in the EU, "
             + "for client data work. A switch starts a new chat in this tab; your other tabs keep their mode."
-        let stack = NSStackView(views: [accessSwitch, costLabel, vaultButton, control])
+        let stack = NSStackView(views: [accessSwitch, weekCost, costLabel, vaultButton, control])
         stack.orientation = .horizontal
         stack.alignment = .centerY
         stack.spacing = 8
@@ -822,8 +829,18 @@ final class ModeBarView: NSView {
         let cost = eu ? tab?.cost : nil
         control.selectedSegment = ZeusMode.allCases.firstIndex(of: mode) ?? 0
         control.isEnabled = tab != nil && !switching
-        costLabel.isHidden = cost == nil
-        let rate = EuroRate.shared.current
+        let rate = EuroRate.shared.latest
+        // The week bar needs euros: without any euro rate, the label shows the session cost in USD.
+        let week = eu ? EUWeekStore.shared.week : nil
+        if let week, let rate {
+            weekCost.show(EUWeekReport(week: week, rate: rate, now: Date(), cost: cost))
+            weekCost.isHidden = false
+            scheduleWeekEnd(week.resetsAt)
+        } else {
+            weekCost.closePopover()
+            weekCost.isHidden = true
+        }
+        costLabel.isHidden = cost == nil || !weekCost.isHidden
         costLabel.stringValue = cost?.label(rate: rate) ?? ""
         costLabel.toolTip = cost?.detail(rate: rate)
         costLabel.setAccessibilityLabel(cost.map { "\($0.label(rate: rate)). \($0.detail(rate: rate))" })
@@ -839,6 +856,16 @@ final class ModeBarView: NSView {
                 ? "On: Zeus may read client data rows of \(project) in EU chats. Click to turn it off."
                 : "Off: Zeus shows no client data rows of \(project). Only you can turn it on, here; Zeus can not."
         }
+    }
+
+    /// At the end of the week the bar shows the new week, empty until the next EU reply sends its total.
+    private func scheduleWeekEnd(_ end: Date) {
+        guard end > Date(), weekEndScheduled != end else { return }
+        weekEndTimer?.invalidate()
+        let timer = Timer(fire: end.addingTimeInterval(1), interval: 0, repeats: false) { [weak self] _ in self?.refresh() }
+        RunLoop.main.add(timer, forMode: .common)
+        weekEndTimer = timer
+        weekEndScheduled = end
     }
 
     /// The vault menu: the lock state.
@@ -857,7 +884,14 @@ final class ModeBarView: NSView {
     #if DEBUG
     var state: String {
         let vault = vaultButton.isHidden ? "-" : "open"
-        return "mode=\(ZeusMode.allCases[max(0, control.selectedSegment)].rawValue) enabled=\(control.isEnabled) access=\(accessSwitch.isHidden ? "-" : (accessSwitch.state == .on ? "on" : "off") + (accessSwitch.isEnabled ? "" : "(loading)")) cost=\(costLabel.isHidden ? "-" : costLabel.stringValue) vault=\(vault)"
+        return "mode=\(ZeusMode.allCases[max(0, control.selectedSegment)].rawValue) enabled=\(control.isEnabled) access=\(accessSwitch.isHidden ? "-" : (accessSwitch.state == .on ? "on" : "off") + (accessSwitch.isEnabled ? "" : "(loading)")) cost=\(weekState ?? (costLabel.isHidden ? "-" : costLabel.stringValue)) vault=\(vault)"
+    }
+
+    /// The week bar: "bar <percent>% fill=<percent>% <level> [warning] <week total>/<limit> session=<amount>", or nil when
+    /// it does not show.
+    private var weekState: String? {
+        guard !weekCost.isHidden, let report = weekCost.report else { return nil }
+        return "bar \(report.percent)% fill=\(Int((report.fill * 100).rounded()))% \(report.level.rawValue)\(report.level == .over ? " warning" : "") \(report.total)/\(report.limit) session=\(report.session ?? "-")"
     }
     #endif
 

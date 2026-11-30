@@ -260,11 +260,17 @@ The app does not use or remove the folders of EU mode from before the shared wor
   When it is on, Zeus can read client data rows of that project in EU mode (SQL results, data profiles, research results) and write row files into the project's folder in the EU vault.
   Only you can turn it on or off, with this switch; Zeus can not.
   Tell Zeus in the chat when you turned it on.
-- In an EU tab, the tab bar shows an estimate of the session cost in euros, at the daily reference rate of the European Central Bank.
+- In an EU tab, the tab bar shows an estimate of the EU cost in euros, at the daily reference rate of the European Central Bank.
   The estimate itself is in USD, from the token counts of the chat and the Vertex AI EU prices of the model; the tooltip shows the USD value.
   The euro value is only a conversion of that USD estimate at the ECB daily reference rate.
   It is not the amount that Google bills.
-  When the app can not load the euro rate of today, the cost shows in USD with the note "no euro rate".
+  When the app can not load the euro rate of today, it uses the last rate that it loaded, with its date.
+  Without any euro rate, the cost shows in USD with the note "no euro rate".
+- With a Zeus Editor that keeps the EU usage of this week, the tab bar shows a bar of your EU cost this week on this Mac against the weekly limit (50 EUR), and next to it the cost of this session.
+  The bar is green, amber from 80 % of the limit, and full and red with a warning sign at or over the limit.
+  The limit is not enforced.
+  The week starts on Monday 00:00 and resets on Sunday 24:00, in the local time of the Mac.
+  Click the bar to see the cost of each day that you used EU this week, the chats and models that cost most, and when the week resets.
 - When the EU start fails, the tab shows why and what to do: sign in to Google Cloud, run the Zeus setup, try again, or switch the tab to Standard.
 
 ### Hand over EU work to Standard
