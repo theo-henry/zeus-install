@@ -73,7 +73,7 @@ A small native macOS app (Swift, AppKit, and SwiftUI) that starts Zeus without T
   The switch asks first (a new chat in this tab; the old chat stays in the history of its mode), opens the vault for EU, runs the close check of the tab, then starts the session of the other mode and gives it to the tab (`ChatTab.switchSession`).
   The tab keeps its place, name, and terminal panel; its chat page is made again, because the web data store of a page is fixed when it is made.
   The old session ends.
-  An EU tab shows a green **EU** badge in its label; the title bar shows the EU session cost estimate of the selected EU tab (in euros, see below) from the `cost:` messages of the chat page.
+  An EU tab shows a green **EU** badge in its label; the title bar shows the EU cost estimate of the selected EU tab (in euros, see below) from the `cost:` messages of the chat page.
   While the vault is open, a green lock in the title bar opens the vault menu with the lock state.
   Each mode has its own web data store, and the terminal of a tab runs in the environment of its mode.
   When EU mode does not start, the tab shows the `zeus:` message with **Sign in to Google Cloud** (it runs the gcloud sign-in in the tab's terminal),
@@ -97,10 +97,19 @@ A small native macOS app (Swift, AppKit, and SwiftUI) that starts Zeus without T
   Claude never releases a handover.
 - **EU data access.** For a selected EU tab, the title bar shows **EU data access** for the project of the tab (`EUDataAccess` in `Sources/Zeus/EUMode.swift`).
   The app reads it with `eu-access <project> --json` and changes it with `eu-access <project> on|off --json` (the workspace's `zeus.py`, outside Claude, as for the handover); on asks first.
-- **EU cost in euros.** The EU cost shows in euros at the daily ECB reference rate (`EuroRate`), loaded for EU tabs once a day and kept in
-  `~/Library/Application Support/Zeus/euro-rate.json`. Without a rate of today, it shows USD with "(no euro rate)". The tooltip shows the USD estimate.
-  The euro value is a conversion of the Vertex USD estimate at the ECB daily reference rate, not the amount that Google bills; the label stays an estimate.
+- **EU cost in euros.** The EU cost shows in euros at the daily ECB reference rate (`EuroRate` in `Sources/Zeus/EUCost.swift`), loaded for EU tabs once a day.
+  The app keeps the last good rate in `~/Library/Application Support/Zeus/euro-rate.json` and uses it, with its date, when the rate of today does not load.
+  Without any rate, the cost shows in USD with "(no euro rate)".
+  The euro value is a conversion of the Vertex USD estimate at the ECB daily reference rate, not the amount that Google bills; the cost stays an estimate.
   `ZEUS_APP_EURO_RATE_URL` (debug builds) replaces the ECB address.
+- **EU week bar.** A Zeus Editor with the local usage ledger sends the EU spend of this week on this Mac in its cost message (the optional `week` object: `EUWeek`).
+  For a selected EU tab, the title bar then shows a bar of the week total against the weekly limit of the message (`limit_eur`, 50 EUR), and next to it the session cost of the tab (`WeekCostView` in `Sources/Zeus/WeekCostView.swift`).
+  The bar is EU green, amber from 80 % of the limit, and full and red with a warning sign at or over the limit; the limit is not enforced.
+  The week total is the same for all EU tabs: the app keeps the newest week (by `computed_at`) from any EU tab (`EUWeekStore`).
+  A week runs from Monday 00:00 to Sunday 24:00 in the local time of the Mac; after its end the bar shows an empty new week until the next EU reply sends its total.
+  A click on the bar opens the week pop-up: the week total against the limit, how much over the limit, when the week resets and the days left,
+  the cost of each day with EU use and its chats, the cost of this session and this chat, the three chats that cost most (project only), the cost per model, and the rate, prices, and calls not priced.
+  A Zeus Editor without the week, or no euro rate at all, gives the session cost label in place of the bar.
 - **Keyboard.** Typing and pasting (Cmd+V or Edit > Paste) go to the part of the tab that the user clicked last: the chat page or the terminal.
   Cmd+J gives the keyboard to the terminal it shows; the terminal header then says "typing and pasting go here".
   A click in the chat page gives the keyboard back to the chat, also the click that only brings the window to the front, which WebKit does not give to the page.
@@ -320,6 +329,16 @@ It tests the lifecycle of a chat tab (`Sources/Zeus/TabLifecycle.swift`) without
 the epoch that stops a timer or a callback of an earlier phase or of the session before a mode switch, what the phase tells a close, a quit, a mode switch, and an update,
 Settings… before the chat page has loaded, the mode switch of the tab, and the close request.
 
+## Test the EU week
+
+```bash
+app/test/eu-week/run.sh
+```
+
+It tests the EU cost and the EU week (`Sources/Zeus/EUCost.swift`) without app copies, in the time zone `Europe/Amsterdam`: the cost message with and without its week, a week that is not valid,
+the bar level and fill from 0 to 130 % of the limit with the rounding of the euro amount, the pop-up lines (only the used days, the days left on Monday, Friday, and Sunday, and in a week with a time change),
+the week after its end, the newest week of all tabs, and the last good euro rate.
+
 ## Test the releases and the self-update
 
 ```bash
@@ -473,7 +492,9 @@ an app start with an EU tab and a cancelled Touch ID opens a Standard tab and sa
 `--eu-simple` runs the simple EU scenario (`app/test/sim/simple.sh`, a profile with `"isolation": false`):
 the EU plugins step of `install.sh` is done with nothing to install and no vault message;
 Standard runs without the read block on a Mac with an EU vault disk image; New EU Chat starts `zeus --eu --no-open` in `~/Code/zeus` with no Touch ID, no vault, and no EU status line step;
-the EU cost without EU data access and without a vault button; Standard and EU tabs on the same project; a switch to Standard and back without the handover choice;
+the EU cost without EU data access and without a vault button; the session cost label for a cost message without the week;
+the week bar at 0, 50, 80, 100, and 130 % of the limit (green, amber, then full and red with the warning sign), the newest week kept, a cost without week that keeps the bar,
+the week pop-up with only the used days, and no bar for a Standard tab; Standard and EU tabs on the same project; a switch to Standard and back without the handover choice;
 and the restore of both tabs after an app start, with the EU record in the app folder; the vault disk image and the old EU folders stay untouched.
 Then a new app run whose first chat page does not say "chat-ready" switches the mode of its tab before the hand-over: the page-load timer of the old page is ignored, and the new chat hands over only after its own page has loaded.
 Last, a tab where Zeus starts, and a tab that resumes its kept chat, are not safe to close: the update waits for them, Cmd+W shows "Zeus is starting" with **Close anyway**, the mode switch asks first, and the quit question lists them.

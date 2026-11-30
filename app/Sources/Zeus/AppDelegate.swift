@@ -1048,6 +1048,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 guard parts.count == 2 else { break }
                 self.setEUDataAccess(project: parts[0], on: parts[1] == "on")
             case "test-euro-rate-reset": EuroRate.shared.reset()
+            // The EU week bar: "test-week-popup" clicks the bar of the last tab's window (the pop-up writes its lines into
+            // the trace, "week popup: "), "test-week-popup-close" closes it, "test-week-reset" forgets the week.
+            case "test-week-popup":
+                guard let host = self.chatTabs.last?.host else { break }
+                if !host.weekCost.popoverShown { host.weekCost.togglePopover() }
+            case "test-week-popup-close": self.chatTabs.last?.host?.weekCost.closePopover()
+            case "test-week-reset": EUWeekStore.shared.reset()
             // The EU vault (EUVault). The answer of the test Touch ID: "test-vault-auth:allow|cancel|fail".
             case "test-vault-auth": (EUVault.shared.authenticator as? TestVaultAuthenticator)?.answer = argument
             case "test-vault-create": EUVault.shared.create { _ in }

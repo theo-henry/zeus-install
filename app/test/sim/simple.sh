@@ -67,7 +67,10 @@ XML
   check "the EU page sends the session cost after the reply" 'wait_for "eu cost: $eu_pid session=0.045255" 20'
   check "the title bar shows the EU session cost, with no EU data access switch and no vault" \
     'wait_for "euro rate: 1.085 of 2026-11-16" 20 && sleep 0.5 && mode_bar_has "access=- cost=EU session cost (estimate): 0.04 EUR vault=-"'
+  check "a Zeus Editor without the week in its cost message gets the session cost label, with no week bar" \
+    'grep -q "eu cost: $eu_pid session=0.045255 .* week=no" "$TRACE" && ! mode_bar_has "cost=bar "'
   shot simple-2-eu-tab
+  eu_week_bar
 
   # The same project in both tabs at the same time.
   act test-pick-project:acme
@@ -125,6 +128,80 @@ XML
     '[ -f "$SANDBOX/Code/zeus-eu/clients/acme/out/rows.csv" ] && [ -d "$SANDBOX/Code/zeus-eu/.git" ] && [ "$(cat "$SANDBOX/.zeus/eu/claude/settings.json")" = "{\"old\": true}" ]'
   switch_before_hand_over
   not_safe_while_starting
+}
+
+# post_week_cost <session USD> <week USD> <seconds after now of computed_at> [no-week]: the EU tab gets a cost message
+# with the week of this Mac from the local usage ledger (zeus-editor src/eu/ledger.js): this week, a used Monday and an
+# unused Tuesday, three chats, two models. "no-week" sends a message of a Zeus Editor without the ledger.
+post_week_cost() {
+  local message
+  message="$(python3 - "$@" <<'PY'
+import datetime, json, sys, time
+session, usd, later = float(sys.argv[1]), float(sys.argv[2]), int(sys.argv[3])
+cost = {"mode": "eu", "currency": "USD", "session_total": session, "chat_total": session * 0.75, "calls": 12,
+        "unpriced_calls": 0, "prices_as_of": "2026-11-16"}
+if len(sys.argv) < 5:
+    today = datetime.date.today()
+    monday = today - datetime.timedelta(days=today.weekday())
+    end = time.mktime(datetime.datetime.combine(monday + datetime.timedelta(days=7), datetime.time()).timetuple())
+    computed = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=later)
+    cost["week"] = {
+        "starts": monday.isoformat(), "resets_at": datetime.datetime.fromtimestamp(end).astimezone().isoformat(),
+        "limit_eur": 50, "usd_total": usd, "calls": 160, "unpriced_calls": 0,
+        "days": [{"day": monday.isoformat(), "usd": usd, "calls": 160, "chats": 3},
+                 {"day": (monday + datetime.timedelta(days=1)).isoformat(), "usd": 0, "calls": 0, "chats": 0}],
+        "top_chats": [{"session_id": "s1", "project": "acme", "usd": usd * 0.6}, {"session_id": "s2", "project": None, "usd": usd * 0.4}],
+        "models": [{"model": "claude-opus-5-5", "label": "Opus 5.5", "usd": usd * 0.7},
+                   {"model": "claude-sonnet-5-5", "label": "Sonnet 5.5", "usd": usd * 0.3}],
+        "computed_at": computed.isoformat().replace("+00:00", "Z"),
+    }
+print(json.dumps("cost:" + json.dumps(cost)))
+PY
+)"
+  act "test-post:$message"
+}
+
+# The EU week bar in the title bar (WeekCostView) and its pop-up, from cost messages of the test (1 EUR = 1.085 USD).
+eu_week_bar() {
+  local before
+  echo
+  echo "The EU week bar: the spend of this week against the 50 EUR limit, the session cost, and the week pop-up"
+  # 1.345 USD is 1.24 EUR.
+  post_week_cost 1.345 0 1
+  check "at 0 % the bar is empty and green, with the session cost next to it" \
+    'wait_for "eu week: .* usd=0.0000 limit=50.0 days=2" 10 && mode_bar_has "cost=bar 0% fill=0% normal 0.00 EUR/50 EUR session=1.24 EUR vault=-"'
+  post_week_cost 1.345 27.125 2
+  check "at 50 % the bar is half full and green" 'wait_for "eu week: .* usd=27.1250" 10 && mode_bar_has "cost=bar 50% fill=50% normal 25.00 EUR/50 EUR session=1.24 EUR"'
+  shot simple-2b-week-50
+  post_week_cost 1.345 43.4 3
+  check "at 80 % the bar is amber" 'wait_for "eu week: .* usd=43.4000" 10 && mode_bar_has "cost=bar 80% fill=80% warning 40.00 EUR/50 EUR"'
+  shot simple-2c-week-80
+  post_week_cost 1.345 54.25 4
+  check "at 100 % the bar is full and red, with the warning sign" 'wait_for "eu week: .* usd=54.2500" 10 && mode_bar_has "cost=bar 100% fill=100% over warning 50.00 EUR/50 EUR"'
+  post_week_cost 1.345 70.525 5
+  check "at 130 % the bar stays full and red, with the warning sign" 'wait_for "eu week: .* usd=70.5250" 10 && mode_bar_has "cost=bar 130% fill=100% over warning 65.00 EUR/50 EUR session=1.24 EUR"'
+  shot simple-2d-week-130
+  post_week_cost 1.345 1 -3600
+  check "a week computed earlier does not replace the newer one" 'sleep 1 && mode_bar_has "cost=bar 130% fill=100% over warning 65.00 EUR/50 EUR"'
+  post_week_cost 2.17 0 0 no-week
+  check "a cost without week keeps the week of the app and gives the new session cost" \
+    'wait_for "eu cost: $eu_pid session=2.170000 .* week=no" 10 && mode_bar_has "cost=bar 130% fill=100% over warning 65.00 EUR/50 EUR session=2.00 EUR"'
+
+  before="$(grep -c "week popup: " "$TRACE" || true)"
+  act test-week-popup
+  check "a click on the bar opens the week pop-up: the week, the over line, and the reset" \
+    'wait_count "week popup: " $((before + 1)) 10 && grep "week popup: " "$TRACE" | tail -1 | grep -q "This week: 65.00 EUR of 50 EUR | Over the weekly limit by 15.00 EUR. The limit is not enforced yet. | Resets "'
+  check "the pop-up shows only the used days, with their amount and chats" \
+    'grep "week popup: " "$TRACE" | tail -1 | grep -q "| Mon [0-9]* [A-Z][a-z]*\( (today)\)\? 65.00 EUR 3 chats |" && ! grep "week popup: " "$TRACE" | tail -1 | grep -q "| Tue "'
+  check "the pop-up shows this session and chat, the top chats, the models, and the estimate note" \
+    'grep "week popup: " "$TRACE" | tail -1 | grep -q "This session: 2.00 EUR. This chat: 1.50 EUR. | Chat acme 39.00 EUR | Chat No project 26.00 EUR | Model Opus 5.5 45.50 EUR (70 %) | Model Sonnet 5.5 19.50 EUR (30 %) | Estimate from Vertex EU prices of 2026-11-16 and the ECB rate of 2026-11-16 (1 EUR = 1.0850 USD)."'
+  shot simple-2e-week-popup
+  act test-week-popup-close
+
+  act test-select-tab:0
+  check "a Standard tab shows no week bar" 'sleep 0.5 && mode_bar_has "mode=standard enabled=true access=- cost=- vault=-"'
+  act test-select-tab:1
+  check "the EU tab shows the bar again" 'sleep 0.5 && mode_bar_has "mode=eu enabled=true access=- cost=bar 130%"'
 }
 
 # The first chat of an app run with a chat page that does not say "chat-ready" hands over 2.5 s after its page loaded.

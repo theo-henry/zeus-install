@@ -352,7 +352,9 @@ final class ChatTab: NSObject {
             guard session.mode == .eu, let cost = EUCost(json: String(message.dropFirst(5))) else { return }
             self.cost = cost
             EuroRate.shared.load()
-            Trace.log("eu cost: \(session.pid) session=\(String(format: "%.6f", cost.sessionTotal)) chat=\(String(format: "%.6f", cost.chatTotal)) calls=\(cost.calls) unpriced=\(cost.unpricedCalls)")
+            Trace.log("eu cost: \(session.pid) session=\(String(format: "%.6f", cost.sessionTotal)) chat=\(String(format: "%.6f", cost.chatTotal)) calls=\(cost.calls) unpriced=\(cost.unpricedCalls) week=\(cost.week == nil ? "no" : "yes")")
+            // The week is the same for all EU tabs: any tab, also one that does not show, gives the title bars the newest.
+            if let week = cost.week { EUWeekStore.shared.offer(week) }
             host?.tabCostChanged(self)
             return
         }
