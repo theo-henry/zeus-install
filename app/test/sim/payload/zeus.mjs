@@ -66,6 +66,13 @@ window.zeusSpeech={onEvent(e){
  if(e.type==='state'&&e.state==='stopped')dictationStart=null;
 }};`;
 const editor = `<!doctype html><html lang="en"><head><title>Zeus Editor (simulated)</title></head><body><h1>Zeus Editor</h1><textarea aria-label="Feedback"></textarea><script>${speech}</script></body></html>`;
+const editorChat = [{ role: 'agent', at: '2026-11-16T00:00:00Z', text: 'An earlier editor reply' }];
+const sessionEditor = `<!doctype html><title>Zeus Editor (simulated)</title><h1>Zeus Editor</h1>
+<script type="application/json" id="lavish-session">${JSON.stringify({initialChat:editorChat,initialChatRevision:0})}</script>
+<script>
+const stream = new WebSocket('ws://' + location.host + '/events/wireframe');
+stream.addEventListener('message', () => {});
+</script>`;
 const page = `<!doctype html><html lang="en"><head><title>Zeus (simulated)</title><style>
 body{background:#0b2545;color:#f1f6f9;font:16px -apple-system,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0}
 main{width:600px}#session{font-size:12px;color:#9fb4cc}#globe{width:120px;height:120px;margin:0 auto;border-radius:50%;background:radial-gradient(circle at 40% 35%,#5b8cff,#1a3a64);opacity:0}
@@ -93,6 +100,13 @@ window.zeusApp={openSettings(){window.settingsOpened=(window.settingsOpened||0)+
  if(pending)return {safe_to_close:false,reason:'busy'};
  return await (await fetch('/close-state')).json();
 }};
+const stream = new EventSource('/api/chat/l/${process.pid}/events');
+stream.addEventListener('wireframe', event => {
+ const frame = document.createElement('iframe');
+ frame.src = JSON.parse(event.data).url + '?embed=chat';
+ frame.hidden = true;
+ document.body.append(frame);
+});
 document.getElementById('send').onclick=async()=>{
  const text=document.getElementById('zeus-message').value;
  pending=true;document.getElementById('zeus-message').value='';
@@ -122,7 +136,42 @@ const html = () => template.replace('__SESSION__', sessionId).replace('__PROJECT
 let turns = 0;
 const cost = () => JSON.stringify({mode:'eu',currency:'USD',session_total:0.000035+turns*0.04522,chat_total:turns*0.04522,calls:1+turns,
  unpriced_calls:0,tokens:{input:2*turns,output:4*turns,cache_read:0,cache_write_5m:16426*turns,cache_write_1h:0},prices_as_of:'2026-11-16'});
+const chatStreams = new Set();
+const editorStreams = new Set();
+const chatEvent = (type, data, clients = chatStreams) => {
+ for (const client of clients) client.write(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`);
+};
+// The simulated editor only sends text frames. The app observes the browser's real WebSocket.
+function editorEvent(type, data, clients = editorStreams) {
+ const message = Buffer.from(JSON.stringify({type, data}));
+ const header = message.length < 126 ? Buffer.from([0x81, message.length])
+  : Buffer.from([0x81, 126, message.length >> 8, message.length & 255]);
+ for (const client of clients) client.write(Buffer.concat([header, message]));
+}
 const server = http.createServer((req, res) => {
+ if(req.url === `/api/chat/l/${process.pid}/events`) {
+  res.writeHead(200,{'content-type':'text/event-stream'});
+  chatStreams.add(res);
+  res.on('close',()=>chatStreams.delete(res));
+  chatEvent('snapshot', {session: {session_id:sessionId,live:true}, state: {turnOpen:busy}}, [res]);
+  record('activity-stream', 'chat');
+  return;
+ }
+ if(req.url === '/session/wireframe?embed=chat') {
+  res.writeHead(200,{'content-type':'text/html;charset=utf-8'});
+  res.end(sessionEditor);
+  return;
+ }
+ if(req.method === 'POST' && req.url === '/activity') {
+  let body = '';
+  req.on('data',chunk=>body+=chunk);
+  req.on('end',()=>{
+   const {type,data,editor:inEditor} = JSON.parse(body);
+   (inEditor ? editorEvent : chatEvent)(type, data);
+   res.end('ok');
+  });
+  return;
+ }
  if(req.url === '/close-state') {res.end(JSON.stringify({safe_to_close:!busy,reason:busy?'busy':'idle'}));return;}
  if(req.url === '/project') {let name='';req.on('data',chunk=>name+=chunk);req.on('end',()=>{fs.writeFileSync(projectFile(sessionId),name.trim());res.end('ok');});return;}
  if(req.url === '/turn') {
@@ -132,6 +181,16 @@ const server = http.createServer((req, res) => {
  // With <state>/slow-page when the page is asked for, the chat page comes that many ms later (a busy Mac).
  const slow = req.url !== '/editor' && fs.existsSync(`${state}/slow-page`) ? Number(fs.readFileSync(`${state}/slow-page`, 'utf8')) : 0;
  setTimeout(() => {res.writeHead(200,{'content-type':'text/html;charset=utf-8'});res.end(req.url === '/editor' ? editor : html());}, slow);
+});
+server.on('upgrade',(req,socket)=>{
+ if(req.url !== '/events/wireframe') {socket.destroy();return;}
+ const accept = crypto.createHash('sha1').update(req.headers['sec-websocket-key']+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+ socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+ editorStreams.add(socket);
+ socket.on('error',()=>socket.destroy());
+ socket.on('close',()=>editorStreams.delete(socket));
+ editorEvent('chat-sync', {chat:editorChat,chat_revision:0}, [socket]);
+ record('activity-stream','editor');
 });
 // The control socket and the launch record of the launcher (zeus-editor packages/launcher/control.js).
 const stateDir = isolatedEU ? path.join(os.homedir(), '.zeus', 'eu', 'editor') : (process.env.ZEUS_EDITOR_STATE_DIR || path.join(os.homedir(), '.zeus-editor'));
@@ -187,6 +246,7 @@ const startDelay = Number(process.env.ZEUS_SIM_START_DELAY || (fs.existsSync(`${
 setTimeout(()=>control.listen(socketPath,()=>server.listen(0,'127.0.0.1',()=>{
  fs.mkdirSync(path.dirname(launchRecord), {recursive:true});
  fs.writeFileSync(launchRecord, JSON.stringify({id:String(process.pid),token:'simulated',socket:socketPath,cwd:process.cwd(),pid:process.pid}));
+ record('activity-port', server.address().port);
  console.log(`Zeus chat: http://127.0.0.1:${server.address().port}/chat/${process.pid}#k=simulated`);
 })), startDelay);
 fs.writeFileSync(`${state}/zeus-started`,JSON.stringify({args:process.argv.slice(2),cwd:process.cwd(),app:process.env.ZEUS_APP}));

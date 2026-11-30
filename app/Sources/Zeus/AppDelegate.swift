@@ -966,6 +966,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             case "test-select-tab":
                 guard let host = self.chatTabs.last?.host, let index = Int(argument), host.tabs.indices.contains(index) else { break }
                 host.select(host.tabs[index])
+            case "test-tab-activity":
+                guard let host = self.chatTabs.last?.host else { break }
+                Trace.log("marked tabs: \(host.markedTabs)")
             case "test-keyboard":
                 guard let tab = self.chatTabs.last?.host?.selectedTab else { break }
                 tab.webView.evaluateJavaScript("JSON.stringify(document.querySelector('textarea')?.value ?? null)") { result, _ in
