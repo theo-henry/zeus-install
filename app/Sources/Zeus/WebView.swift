@@ -252,7 +252,19 @@ private final class ScriptBridge: NSObject, WKScriptMessageHandler {
     weak var handler: WebViewHandler?
     init(handler: WebViewHandler) { self.handler = handler }
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        // Frames inside a page can come from other sites; only the page itself talks to the app.
+        // The activity marker also accepts the same-origin editor in the chat's wireframe panel.
+        if message.body as? String == TabActivity.message {
+            guard let url = message.frameInfo.request.url,
+                  let page = message.webView?.url,
+                  ["http", "https"].contains(url.scheme), WebViewHandler.isLocal(url),
+                  url.scheme == page.scheme, url.host == page.host, url.port == page.port else { return }
+            let path = url.pathComponents
+            guard path.count == 3,
+                  path[1] == "session" || (path[1] == "chat" && message.frameInfo.isMainFrame) else { return }
+            handler?.onScriptMessage?(message.body)
+            return
+        }
+        // Other frames inside a page can come from other sites; only the page itself talks to the app.
         guard message.frameInfo.isMainFrame else { return }
         // Speech messages go to the page that sent them, also from a Zeus Editor pop-up of a closed chat tab.
         if SpeechService.shared.handle(message.body, from: message.webView) { return }

@@ -153,6 +153,7 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate {
             previous.rememberKeyboard()
         }
         selectedTab = tab
+        tab.hasActivity = false
         for other in tabs { other.view.isHidden = other !== tab }
         window?.title = tab.tabName.title
         strip.reload()
@@ -213,6 +214,12 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate {
         strip.modeBar.update(tab: tab)
     }
 
+    func recordActivity(in tab: ChatTab) {
+        guard tab !== selectedTab, !tab.hasActivity, let item = strip.item(of: tab) else { return }
+        tab.hasActivity = true
+        item.updateBorder()
+    }
+
     /// A tab switched its mode: its label shows its new mode, and the title bar the mode of the selected tab.
     func tabModeChanged(_ tab: ChatTab) {
         strip.reload()
@@ -228,6 +235,7 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate {
     #if DEBUG
     /// Test action: what the mode bar of this window shows.
     var modeBarState: String { strip.modeBar.state }
+    var markedTabs: [Int] { tabs.indices.filter { strip.item(of: tabs[$0])?.showsActivity == true } }
     #endif
 
     #if DEBUG
@@ -490,7 +498,6 @@ private final class TabItemView: NSView, NSTextFieldDelegate {
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = 8
-        layer?.borderWidth = 1
         translatesAutoresizingMaskIntoConstraints = false
         setAccessibilityElement(true)
         setAccessibilityRole(.radioButton)
@@ -547,13 +554,23 @@ private final class TabItemView: NSView, NSTextFieldDelegate {
     private func updateAppearance() {
         let renaming = field != nil
         layer?.backgroundColor = (selected ? TabColors.selected : hovering ? TabColors.hover : .clear).cgColor
-        layer?.borderColor = (selected ? TabColors.selectedBorder : TabColors.border).cgColor
+        updateBorder()
         label.font = selected ? Self.selectedFont : Self.font
         label.textColor = selected ? TabColors.text : TabColors.dimText
         label.isHidden = renaming
         badge.isHidden = renaming || !isEU
         closeButton.isHidden = renaming || !(selected || hovering)
     }
+
+    func updateBorder() {
+        let marked = !selected && tab?.hasActivity == true
+        layer?.borderWidth = marked ? 2 : 1
+        layer?.borderColor = (marked ? TabColors.focus : selected ? TabColors.selectedBorder : TabColors.border).cgColor
+    }
+
+    #if DEBUG
+    var showsActivity: Bool { layer?.borderWidth == 2 && layer?.borderColor == TabColors.focus.cgColor }
+    #endif
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()

@@ -354,6 +354,69 @@ wait_count "hand-over: at once" 1 30 >/dev/null || true
 act test-cmd-t
 check "each new tab starts a separate PTY" 'wait_starts 3 && [ "$(grep -c " start " "$STATE/sessions")" = 3 ]'
 check "later tabs come in at once, without the globe hand-over" 'wait_count "hand-over: at once" 2 30 && [ "$(grep -c "hand-over: at once" "$TRACE")" = 2 ] && [ "$(grep -c "hand-over: globe moves" "$TRACE")" = 1 ]'
+
+# Activity comes through the real WebKit streams and appears only on the originating tab.
+activity_pid="$(awk '$2 == "start" {pid = $1} END {print pid}' "$STATE/sessions")"
+activity_stream() {
+  local waited=0
+  until grep -q "^$activity_pid activity-stream $1$" "$STATE/sessions"; do
+    sleep 0.5
+    waited=$((waited + 1))
+    [ "$waited" -lt 20 ] || return 1
+  done
+}
+need "the chat activity stream is open" 'activity_stream chat'
+activity_port="$(awk -v pid="$activity_pid" '$1 == pid && $2 == "activity-port" {print $3}' "$STATE/sessions")"
+activity_event() { curl -fsS --max-time 5 --data "$1" "http://127.0.0.1:$activity_port/activity" >/dev/null; }
+marked_tabs_are() {
+  local count
+  count="$(grep -c ' marked tabs:' "$TRACE" || true)"
+  act test-tab-activity
+  wait_count ' marked tabs:' "$((count + 1))" 5 &&
+    [ "$(grep ' marked tabs:' "$TRACE" | tail -1 | sed 's/.* marked tabs: //')" = "$1" ]
+}
+activity_session="$(awk -v pid="$activity_pid" '$1 == pid && $2 == "session" {print $3}' "$STATE/sessions")"
+chat_turn_event() {
+  activity_event "{\"type\":\"conversation\",\"data\":{\"session_id\":\"$activity_session\",\"state\":{\"turnOpen\":$1}}}"
+}
+act test-select-tab:0
+chat_turn_event true
+check "a turn in progress leaves the second tab unmarked" 'sleep 0.5 && marked_tabs_are "[]"'
+chat_turn_event false
+check "a completed turn marks the unselected tab" 'sleep 0.5 && marked_tabs_are "[1]"'
+shot 8-tab-activity
+act test-select-tab:1
+check "selecting the marked tab clears its marker" 'marked_tabs_are "[]"'
+
+activity_event '{"type":"question","data":{"id":"selected","kind":"question"}}'
+sleep 0.5
+check "a question on the selected tab leaves it unmarked" 'marked_tabs_are "[]"'
+act test-select-tab:0
+check "leaving the tab does not bring back activity seen while selected" 'marked_tabs_are "[]"'
+activity_event '{"type":"question","data":{"id":"question","kind":"question"}}'
+check "a new question marks the unselected tab" 'sleep 0.5 && marked_tabs_are "[1]"'
+act test-select-tab:1
+check "selecting the tab clears the question marker" 'marked_tabs_are "[]"'
+act test-select-tab:0
+activity_event '{"type":"question","data":{"id":"permission","kind":"permission"}}'
+check "a permission prompt marks the unselected tab" 'sleep 0.5 && marked_tabs_are "[1]"'
+act test-select-tab:1
+check "selecting the tab clears the permission marker" 'marked_tabs_are "[]"'
+
+act test-select-tab:0
+activity_event '{"type":"wireframe","data":{"url":"/session/wireframe"}}'
+need "the embedded editor activity stream is open" 'activity_stream editor'
+check "the editor transcript on open leaves the tab unmarked" 'marked_tabs_are "[]"'
+activity_event '{"editor":true,"type":"chat-sync","data":{"chat_revision":1,"chat":[{"role":"agent","at":"2026-11-16T00:01:00Z","text":"A new editor reply"}]}}'
+check "a new wireframe reply marks its unselected chat tab" 'sleep 0.5 && marked_tabs_are "[1]"'
+shot 8-tab-activity-wireframe
+act test-select-tab:1
+check "selecting the tab clears the wireframe marker" 'marked_tabs_are "[]"'
+act test-select-tab:0
+activity_event '{"editor":true,"type":"chat-sync","data":{"chat_revision":2,"chat":[{"role":"agent","at":"2026-11-16T00:01:00Z","text":"A new editor reply","usage":{"output_tokens":24}}]}}'
+check "updating usage on the same wireframe reply leaves the tab unmarked" 'sleep 0.5 && marked_tabs_are "[]"'
+act test-select-tab:1
+
 # Tab names: the project of the chat, until the user renames the tab. The app does not keep them.
 check "a new tab without a project is named Project" 'grep "tab selected: " "$TRACE" | tail -1 | grep -q " Project$"'
 newest_page_loaded >/dev/null && sleep 1 || true

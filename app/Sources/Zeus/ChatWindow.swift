@@ -16,6 +16,7 @@ final class ChatTab: NSObject {
     private(set) var webView: WKWebView!
     /// The name of the tab: the project of the chat, or a name that the user gave it.
     let tabName = TabName()
+    var hasActivity = false
     /// The phase of the tab, its close request, and its mode switch (`TabLifecycle`). Each change goes through it.
     private(set) var lifecycle = TabLifecycle()
     /// The loading screen, above the chat page until the hand-over.
@@ -104,6 +105,7 @@ final class ChatTab: NSObject {
         self.handler = handler
         let page = handler.makeWebView(mode: mode)
         page.configuration.userContentController.addUserScript(TabName.projectScript)
+        page.configuration.userContentController.addUserScript(TabActivity.script)
         // The window's Zeus background shows until the first page paints, not a gray frame.
         page.setValue(false, forKey: "drawsBackground")
         handler.openLocalWindow = { request, configuration in
@@ -365,6 +367,7 @@ final class ChatTab: NSObject {
             return
         }
         switch message {
+        case TabActivity.message: host?.recordActivity(in: self)
         case "chat-ready":
             switch lifecycle.phase {
             case .loading: handOver()

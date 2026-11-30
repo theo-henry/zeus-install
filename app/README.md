@@ -47,6 +47,8 @@ A small native macOS app (Swift, AppKit, and SwiftUI) that starts Zeus without T
   with **Try again** and **Run the Zeus Setup**.
 - **Tabs.** Cmd+T (or its shortcut in the settings) opens a tab with its own `zeus` session and chat.
   The app draws the tabs in the title bar in the Zeus chat theme; the + button also opens a tab, and Control-Tab and Control-Shift-Tab show the next and the previous tab.
+  An unselected tab gets a blue outline when Zeus finishes a turn, asks for input or permission, or sends a new message in the wireframe editor.
+  Selecting the tab clears the outline.
   A tab has the name of the project that its chat shows, or **Project** without a project.
   Right-click a tab and choose **Rename Tab…** to give it a name: Return saves, Escape cancels, and an empty name gives back the project name.
   A renamed tab keeps its name when the project changes.
