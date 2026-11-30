@@ -733,6 +733,7 @@ final class ModeBarView: NSView {
     let weekCost = WeekCostView()
     /// Shows the next week at the end of this one (Sunday 24:00).
     private var weekEndTimer: Timer?
+    private var weekEndScheduled: Date?
     /// EU data access of the selected tab's project (zeus `eu-access`): only the user turns it on or off, here.
     private let accessSwitch = NSButton(checkboxWithTitle: "EU data access", target: nil, action: nil)
     /// The EU vault (with isolation): a lock that shows that the vault is open, with a menu.
@@ -859,11 +860,12 @@ final class ModeBarView: NSView {
 
     /// At the end of the week the bar shows the new week, empty until the next EU reply sends its total.
     private func scheduleWeekEnd(_ end: Date) {
-        guard end > Date(), weekEndTimer?.fireDate != end else { return }
+        guard end > Date(), weekEndScheduled != end else { return }
         weekEndTimer?.invalidate()
         let timer = Timer(fire: end.addingTimeInterval(1), interval: 0, repeats: false) { [weak self] _ in self?.refresh() }
         RunLoop.main.add(timer, forMode: .common)
         weekEndTimer = timer
+        weekEndScheduled = end
     }
 
     /// The vault menu: the lock state.

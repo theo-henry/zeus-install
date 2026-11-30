@@ -13,6 +13,7 @@ final class WeekCostView: NSView {
     private let bar = WeekBar()
     private let amount = NSTextField(labelWithString: "")
     private var popover: NSPopover?
+    private var popoverClosedAt: Date?
     private(set) var report: EUWeekReport?
 
     init() {
@@ -70,7 +71,10 @@ final class WeekCostView: NSView {
 
     override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
 
-    override func mouseDown(with event: NSEvent) { togglePopover() }
+    override func mouseDown(with event: NSEvent) {
+        if let popoverClosedAt, Date().timeIntervalSince(popoverClosedAt) < 0.3 { return }
+        togglePopover()
+    }
 
     override func accessibilityPerformPress() -> Bool {
         togglePopover()
@@ -90,6 +94,7 @@ final class WeekCostView: NSView {
         guard let report else { return }
         let popover = NSPopover()
         popover.behavior = .transient
+        popover.delegate = self
         popover.animates = false
         popover.appearance = NSAppearance(named: .darkAqua)
         let content = NSHostingController(rootView: WeekPopoverView(report: report))
@@ -99,6 +104,10 @@ final class WeekCostView: NSView {
         self.popover = popover
         Trace.log("week popup: " + report.lines.joined(separator: " | "))
     }
+}
+
+extension WeekCostView: NSPopoverDelegate {
+    func popoverDidClose(_ notification: Notification) { popoverClosedAt = Date() }
 }
 
 /// The bar: a dim track and a rounded fill.
