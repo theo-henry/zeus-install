@@ -44,26 +44,53 @@ run_test() {
   echo "=== END $name after ${took}s"
 }
 
-run_test "pty" 300 "$TEST_DIR/pty/run.sh"
-run_test "eu sign-in" 120 "$TEST_DIR/eu-sign-in/run.sh"
-run_test "gcloud python" 120 "$TEST_DIR/gcloud-python/run.sh"
-run_test "update handoff" 120 "$TEST_DIR/update-handoff/run.sh"
-run_test "tab lifecycle" 120 "$TEST_DIR/tab-lifecycle/run.sh"
-run_test "eu week" 120 "$TEST_DIR/eu-week/run.sh"
-run_test "app lifecycle" 120 "$TEST_DIR/lifecycle/run.sh"
-run_test "setup steps" 120 "$TEST_DIR/setup-steps/run.sh"
-run_test "install steps" 120 "$TEST_DIR/install-steps/run.sh"
-# A release build and a debug build of the app (swift build -c release takes minutes on a busy Mac).
-run_test "release env" 900 "$TEST_DIR/release-env/run.sh"
-run_test "plugin-scope" 300 "$TEST_DIR/plugin-scope/run.sh"
-run_test "env-failures" 300 "$TEST_DIR/env-failures/run.sh"
-# Each update part builds the development app first (swift build): on a busy Mac that alone can take minutes.
-run_test "update install" 600 "$TEST_DIR/update/run.sh" install
-run_test "update app" 600 "$TEST_DIR/update/run.sh" app
-run_test "update upgrade" 600 "$TEST_DIR/update/run.sh" upgrade
-run_test "sim" 600 "$TEST_DIR/sim/run.sh"
-run_test "sim eu" 600 "$TEST_DIR/sim/run.sh" --eu
-run_test "sim eu simple" 600 "$TEST_DIR/sim/run.sh" --eu-simple
-run_test "sim vault" 600 "$TEST_DIR/sim/run.sh" --vault
-run_test "sim sign-in" 600 "$TEST_DIR/sim/run.sh" --signin
-run_test "sim quit" 300 "$TEST_DIR/sim/run.sh" --quit
+# Each row: name|limit in seconds|test folder|optional argument. Each test folder with a run.sh must have a row here,
+# so that no test is left out.
+SUITES=(
+  "pty|300|pty"
+  "eu sign-in|120|eu-sign-in"
+  "gcloud python|120|gcloud-python"
+  "update handoff|120|update-handoff"
+  "tab lifecycle|120|tab-lifecycle"
+  "eu week|120|eu-week"
+  "app lifecycle|120|lifecycle"
+  "setup steps|120|setup-steps"
+  "install steps|120|install-steps"
+  # A release build and a debug build of the app (swift build -c release takes minutes on a busy Mac).
+  "release env|900|release-env"
+  "plugin-scope|300|plugin-scope"
+  "env-failures|300|env-failures"
+  "claude update|300|claude-update"
+  # Each update part builds the development app first (swift build): on a busy Mac that alone can take minutes.
+  "update install|600|update|install"
+  "update app|600|update|app"
+  "update upgrade|600|update|upgrade"
+  "sim|600|sim"
+  "sim eu|600|sim|--eu"
+  "sim eu simple|600|sim|--eu-simple"
+  "sim vault|600|sim|--vault"
+  "sim sign-in|600|sim|--signin"
+  "sim quit|300|sim|--quit"
+)
+
+suite_dirs=" "
+for row in "${SUITES[@]}"; do
+  IFS='|' read -r _ _ dir _ <<<"$row"
+  if [ ! -f "$TEST_DIR/$dir/run.sh" ]; then
+    echo "=== FAIL app/test/run-all.sh has a row for app/test/$dir/run.sh, which does not exist"
+    exit 1
+  fi
+  suite_dirs+="$dir "
+done
+for suite in "$TEST_DIR"/*/run.sh; do
+  dir="$(basename "$(dirname "$suite")")"
+  if [[ "$suite_dirs" != *" $dir "* ]]; then
+    echo "=== FAIL app/test/$dir/run.sh has no row in SUITES in app/test/run-all.sh"
+    exit 1
+  fi
+done
+
+for row in "${SUITES[@]}"; do
+  IFS='|' read -r name limit dir arg <<<"$row"
+  run_test "$name" "$limit" "$TEST_DIR/$dir/run.sh" ${arg:+"$arg"}
+done
