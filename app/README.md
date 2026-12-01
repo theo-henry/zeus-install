@@ -108,7 +108,7 @@ A small native macOS app (Swift, AppKit, and SwiftUI) that starts Zeus without T
   The week total is the same for all EU tabs: the app keeps the newest week (by `computed_at`) from any EU tab (`EUWeekStore`).
   A week runs from Monday 00:00 to Sunday 24:00 in the local time of the Mac; after its end the bar shows an empty new week until the next EU reply sends its total.
   A click on the bar opens the week pop-up: the week total against the limit, how much over the limit, when the week resets and the days left,
-  the cost of each day with EU use and its chats, the cost of this session and this chat, the three chats that cost most (project only), the cost per model, and the rate, prices, and calls not priced.
+  the cost of each day with EU use and its chats, the cost of this session and this chat, the three chats that cost most (project only), the cost per model, and, only when they apply, a warning that the rate of today could not be loaded and a warning about calls not priced.
   A Zeus Editor without the week, or no euro rate at all, gives the session cost label in place of the bar.
 - **Keyboard.** Typing and pasting (Cmd+V or Edit > Paste) go to the part of the tab that the user clicked last: the chat page or the terminal.
   Cmd+J gives the keyboard to the terminal it shows; the terminal header then says "typing and pasting go here".
