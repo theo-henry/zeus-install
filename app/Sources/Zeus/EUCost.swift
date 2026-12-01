@@ -312,15 +312,13 @@ struct EUWeekReport {
         }
     }
 
-    var footer: String {
-        var text = "Estimate"
-        if let prices = cost?.pricesAsOf, !prices.isEmpty { text += " from Vertex EU prices of \(prices)" }
-        text += " and the ECB rate of \(rate.date) (" + String(format: "1 EUR = %.4f USD", rate.usdPerEUR) + ")."
-        if rate.loadedOn != EuroRate.today(now) { text += " The rate of today could not be loaded, so the app uses the last one." }
-        text += " EU use on this Mac only."
+    /// The warnings that apply, or nil when there is none: the pop-up then ends after the model split.
+    var footer: String? {
+        var parts: [String] = []
+        if rate.loadedOn != EuroRate.today(now) { parts.append("The rate of today could not be loaded, so the app uses the last one.") }
         let unpriced = ended ? 0 : week.unpricedCalls
-        if unpriced > 0 { text += " \(unpriced) model call\(unpriced == 1 ? " is" : "s are") not priced and not in the total." }
-        return text
+        if unpriced > 0 { parts.append("\(unpriced) model call\(unpriced == 1 ? " is" : "s are") not priced and not in the total.") }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 
     /// The pop-up as text, one part per line, for the trace of the app tests.
@@ -332,7 +330,7 @@ struct EUWeekReport {
         if let sessionLine { lines.append(sessionLine) }
         lines += topChats.map { "Chat \($0.label) \($0.amount)" }
         lines += models.map { "Model \($0.label) \($0.amount)" }
-        lines.append(footer)
+        if let footer { lines.append(footer) }
         return lines
     }
 }
