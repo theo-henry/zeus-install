@@ -193,8 +193,8 @@ eu_week_bar() {
     'wait_count "week popup: " $((before + 1)) 10 && grep "week popup: " "$TRACE" | tail -1 | grep -q "This week: 65.00 EUR of 50 EUR | Over the weekly limit by 15.00 EUR. The limit is not enforced yet. | Resets "'
   check "the pop-up shows only the used days, with their amount and chats" \
     'grep "week popup: " "$TRACE" | tail -1 | grep -q "| Mon [0-9]* [A-Z][a-z]*\( (today)\)\? 65.00 EUR 3 chats |" && ! grep "week popup: " "$TRACE" | tail -1 | grep -q "| Tue "'
-  check "the pop-up shows this session and chat, the top chats, the models, and the estimate note" \
-    'grep "week popup: " "$TRACE" | tail -1 | grep -q "This session: 2.00 EUR. This chat: 1.50 EUR. | Chat acme 39.00 EUR | Chat No project 26.00 EUR | Model Opus 5.5 45.50 EUR (70 %) | Model Sonnet 5.5 19.50 EUR (30 %)"'
+  check "the pop-up shows this session and chat, the top chats, the models, and no estimate note" \
+    'grep "week popup: " "$TRACE" | tail -1 | grep -q "This session: 2.00 EUR. This chat: 1.50 EUR. | Chat acme 39.00 EUR | Chat No project 26.00 EUR | Model Opus 5.5 45.50 EUR (70 %) | Model Sonnet 5.5 19.50 EUR (30 %)" && ! grep "week popup: " "$TRACE" | tail -1 | grep -q "Estimate"'
   shot simple-2e-week-popup
   act test-week-popup-close
 

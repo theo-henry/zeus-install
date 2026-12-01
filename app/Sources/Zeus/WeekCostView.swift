@@ -128,7 +128,7 @@ private final class WeekBar: NSView {
 }
 
 /// The week pop-up: the week against the limit, when it resets, the spend per used day, this session and chat, the chats
-/// and models that cost most, and what the estimate is based on.
+/// and models that cost most, and the rate and unpriced-call warnings when they apply.
 struct WeekPopoverView: View {
     let report: EUWeekReport
 
