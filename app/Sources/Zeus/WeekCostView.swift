@@ -164,7 +164,7 @@ struct WeekPopoverView: View {
             if let line = report.sessionLine { wrapped(line) }
             if !report.topChats.isEmpty { amounts("Top chats this week", report.topChats) }
             if !report.models.isEmpty { amounts("Per model", report.models) }
-            wrapped(report.footer).font(.custom(Self.regular, size: 11)).foregroundStyle(.secondary)
+            if let footer = report.footer { wrapped(footer).font(.custom(Self.regular, size: 11)).foregroundStyle(.secondary) }
         }
         .font(.custom(Self.regular, size: 12))
         .foregroundStyle(Brand.foreground)

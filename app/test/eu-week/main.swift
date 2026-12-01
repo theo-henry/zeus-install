@@ -102,13 +102,13 @@ check("the top three chats, most first, with No project", r.topChats.map(\.label
       && r.topChats.first?.amount == "8.29 EUR", "\(r.topChats)")
 check("the model split with parts", r.models == [.init(label: "Opus 5.5", amount: "14.00 EUR (66 %)"),
                                                 .init(label: "claude-sonnet-5-5", amount: "7.29 EUR (34 %)")], "\(r.models)")
-check("the footer", r.footer == "Estimate from Vertex EU prices of 2026-11-16 and the ECB rate of 2026-11-27 (1 EUR = 1.0850 USD). EU use on this Mac only.", r.footer)
+check("no footer when no warning applies", r.footer == nil, r.footer ?? "-")
 let stale = report(usd: 23.1, rate: .init(usdPerEUR: 1.085, date: "2026-11-20", loadedOn: "2026-11-21"),
                    week: weekObject(usd: 23.1, unpriced: 2))
 check("the footer says when the rate is not of today, and the calls not priced",
-      stale.footer.contains("The rate of today could not be loaded, so the app uses the last one.")
-      && stale.footer.hasSuffix("2 model calls are not priced and not in the total."), stale.footer)
-check("the lines for the trace", r.lines.count == 1 + 1 + 2 + 1 + 3 + 2 + 1 && r.lines.first == r.title, "\(r.lines)")
+      (stale.footer ?? "").contains("The rate of today could not be loaded, so the app uses the last one.")
+      && (stale.footer ?? "").hasSuffix("2 model calls are not priced and not in the total."), stale.footer ?? "-")
+check("the lines for the trace", r.lines.count == 1 + 1 + 2 + 1 + 3 + 2 && r.lines.first == r.title, "\(r.lines)")
 
 print("The end of the week")
 let ended = report(usd: 70.525, now: date("2026-11-30T08:00:00+01:00"))
