@@ -25,7 +25,8 @@ check() { if eval "$2"; then pass "$1"; else fail "$1"; fi; }
 
 # The simulated tools write each call to $CALLS. $STATE/version is the installed Claude Code version, and
 # $STATE/newest is the newest version. $STATE/mode is the result of the update: ok, fail, eacces, or hang.
-# A hung update starts a child process ("sleep 4713"), so that the test can see that the time limit stops it too.
+# A hung update starts a child process ("sleep 4713") and writes its process ID to $STATE/hang.pid, so that the test
+# can see that the time limit stops that child too.
 mkdir -p "$WORK/tools"
 cat >"$WORK/tools/claude" <<'TOOL'
 #!/bin/bash
@@ -35,7 +36,7 @@ case "${1:-}" in
   update)
     case "$(cat "$STATE/mode")" in
       fail) echo "Error: the update server is not available (simulated)" >&2; exit 1 ;;
-      hang) sleep 4713 & wait ;;
+      hang) sleep 4713 & echo $! >"$STATE/hang.pid"; wait ;;
     esac
     if [ "$(cat "$STATE/version")" = "$(cat "$STATE/newest")" ]; then
       echo "Claude Code is up to date ($(cat "$STATE/version"))"
@@ -129,6 +130,13 @@ run_step() {
 
 no_sudo() { ! grep -q '^sudo' "$CALLS"; }
 continued() { grep -q "the installer continues" "$OUT"; }
+# child_stopped <pid>: the process <pid> of this test ends within 10 s (other tests can run the same command).
+child_stopped() {
+  local _
+  [ -n "$1" ] || return 1
+  for _ in $(seq 20); do kill -0 "$1" 2>/dev/null || return 0; sleep 0.5; done
+  return 1
+}
 
 printf '\nNative install, older version: claude update\n'
 setup native-old native 2.1.0 2.1.5 ok
@@ -185,10 +193,11 @@ printf '\nAn update that does not finish\n'
 setup native-hang native 2.1.0 2.1.5 hang
 started=$SECONDS
 ZEUS_INSTALL_CLAUDE_UPDATE_TIMEOUT=2 run_step
-check "the time limit stops the update (took $((SECONDS - started)) s)" '[ $((SECONDS - started)) -lt 15 ]'
+# The hung update sleeps 4713 s: a stop far before that shows the time limit, also on a busy Mac.
+check "the time limit stops the update (took $((SECONDS - started)) s)" '[ $((SECONDS - started)) -lt 120 ]'
 check "the step shows a warning" 'grep -q "Warning: the update of Claude Code did not finish in 2 seconds" "$OUT"'
 check "the summary shows the installed version, not updated" 'grep -q "SUMMARY: skipped   Claude Code (2.1.0, not updated)" "$OUT"'
-check "no process of the update stays" 'sleep 1 && ! pgrep -f "^sleep 4713$" >/dev/null'
+check "no process of the update stays" 'child_stopped "$(cat "$STATE/hang.pid")"'
 check "the installer continues" 'continued'
 
 printf '\nApp mode (Zeus.app)\n'

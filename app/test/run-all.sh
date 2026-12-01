@@ -44,6 +44,15 @@ run_test() {
   echo "=== END $name after ${took}s"
 }
 
+# Each test folder with a run.sh must have a run_test line with a time limit here, so that no test is left out.
+for suite in "$TEST_DIR"/*/run.sh; do
+  name="$(basename "$(dirname "$suite")")"
+  if ! grep -Eq "^run_test \"[^\"]+\" [0-9]+ \"\\\$TEST_DIR/$name/run.sh\"" "$0"; then
+    echo "=== FAIL app/test/$name/run.sh has no run_test line in app/test/run-all.sh"
+    exit 1
+  fi
+done
+
 run_test "pty" 300 "$TEST_DIR/pty/run.sh"
 run_test "eu sign-in" 120 "$TEST_DIR/eu-sign-in/run.sh"
 run_test "gcloud python" 120 "$TEST_DIR/gcloud-python/run.sh"
@@ -57,6 +66,7 @@ run_test "install steps" 120 "$TEST_DIR/install-steps/run.sh"
 run_test "release env" 900 "$TEST_DIR/release-env/run.sh"
 run_test "plugin-scope" 300 "$TEST_DIR/plugin-scope/run.sh"
 run_test "env-failures" 300 "$TEST_DIR/env-failures/run.sh"
+run_test "claude update" 300 "$TEST_DIR/claude-update/run.sh"
 # Each update part builds the development app first (swift build): on a busy Mac that alone can take minutes.
 run_test "update install" 600 "$TEST_DIR/update/run.sh" install
 run_test "update app" 600 "$TEST_DIR/update/run.sh" app
