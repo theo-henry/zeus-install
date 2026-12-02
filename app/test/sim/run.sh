@@ -39,6 +39,8 @@ PREFS_DOMAIN="$ZEUS_APP_DEFAULTS_SUITE"
 export ZEUS_APP_TEST_BACKGROUND=1
 # The app copies download no dictation model (a test that needs one serves its own and sets this to 0).
 export ZEUS_APP_NO_MODEL_DOWNLOAD=1
+# The app copies write their notification sounds and banners to the trace, and do not play or show them (debug builds).
+export ZEUS_APP_TEST_NOTIFY=trace
 mkdir -p "$BIN"
 [ -n "$SHOTS" ] && mkdir -p "$SHOTS"
 
@@ -113,7 +115,7 @@ shot() {
   [ -n "$SHOTS" ] || return 0
   sleep 0.8
   local id
-  id="$("$BIN/windows" "$APP_PID" | head -1 | awk '{print $1}')"
+  id="$("$BIN/windows" "$APP_PID" | awk 'NR == 1 {print $1}')"
   # A screenshot is evidence, not a check: a failed capture must not end the test.
   if [ -z "$id" ] || ! screencapture -x -o -l "$id" "$SHOTS/$1.png"; then
     echo "    (screenshot $1 not saved)"
@@ -323,8 +325,8 @@ act setup-start
 if [ -n "$SHOTS" ]; then
   sleep 0.3
   shot 6-startup
-  video_id="$("$BIN/windows" "$APP_PID" | head -1 | awk '{print $1}')"
-  [ -z "$video_id" ] || { rm -f "$SHOTS/startup.mov"; screencapture -x -v -V 4 -l "$video_id" "$SHOTS/startup.mov"; }
+  video_id="$("$BIN/windows" "$APP_PID" | awk 'NR == 1 {print $1}')"
+  [ -z "$video_id" ] || { rm -f "$SHOTS/startup.mov"; screencapture -x -v -V 4 -l "$video_id" "$SHOTS/startup.mov" || echo "    (startup video not saved)"; }
 fi
 check "Start Zeus starts a hidden zeus session" 'wait_for "state: running(" 30'
 check "the chat page loads in the app window" 'wait_for "page loaded: http://127.0.0.1" 20'
@@ -368,12 +370,31 @@ activity_stream() {
 need "the chat activity stream is open" 'activity_stream chat'
 activity_port="$(awk -v pid="$activity_pid" '$1 == pid && $2 == "activity-port" {print $3}' "$STATE/sessions")"
 activity_event() { curl -fsS --max-time 5 --data "$1" "http://127.0.0.1:$activity_port/activity" >/dev/null; }
-marked_tabs_are() {
+marked_tabs() {
   local count
   count="$(grep -c ' marked tabs:' "$TRACE" || true)"
   act test-tab-activity
-  wait_count ' marked tabs:' "$((count + 1))" 5 &&
-    [ "$(grep ' marked tabs:' "$TRACE" | tail -1 | sed 's/.* marked tabs: //')" = "$1" ]
+  wait_count ' marked tabs:' "$((count + 1))" 5 >/dev/null && grep ' marked tabs:' "$TRACE" | tail -1 | sed 's/.* marked tabs: //'
+}
+# marked_tabs_are <marks>: the tabs that show a mark, "[<index>:<mark>]" ("done", "question~pulse", "background").
+# The page reports the end of a turn 0.4 s later (it waits for the status of a background shell): a check waits up to 3 s.
+marked_tabs_are() {
+  local tries=0
+  until [ "$(marked_tabs)" = "$1" ]; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 6 ] || { echo "    (marked tabs: $(marked_tabs), expected $1)"; return 1; }
+    sleep 0.5
+  done
+}
+# trace_count <text>: how often the trace has the text.
+trace_count() { grep -c -- "$1" "$TRACE" 2>/dev/null || true; }
+# select_tab <n>: shows tab n and waits until it shows, so that the next page event comes after the switch.
+select_tab() {
+  local count
+  act "test-select-tab:$1"
+  count="$(trace_count "selected tab:")"
+  act test-selected-tab
+  wait_count "selected tab:" "$((count + 1))" 5 >/dev/null && [ "$(grep "selected tab:" "$TRACE" | tail -1 | sed 's/.*selected tab: //')" = "$1" ]
 }
 activity_session="$(awk -v pid="$activity_pid" '$1 == pid && $2 == "session" {print $3}' "$STATE/sessions")"
 chat_turn_event() {
@@ -383,8 +404,14 @@ act test-select-tab:0
 chat_turn_event true
 check "a turn in progress leaves the second tab unmarked" 'sleep 0.5 && marked_tabs_are "[]"'
 chat_turn_event false
-check "a completed turn marks the unselected tab" 'sleep 0.5 && marked_tabs_are "[1]"'
+check "a completed turn marks the unselected tab with the pink dot" 'marked_tabs_are "[1:done]"'
+check "the first banner asks macOS for the banner permission" 'wait_for "notify: banner permission asked" 5'
+check "the done mark plays the Zeus chime at 50 and shows the done banner" \
+  'wait_for "notify: alert done tab=" 5 && wait_for "notify: sound zeus-chime volume=50" 5 && wait_for "notify: banner .* | Zeus finished$" 5'
 shot 8-tab-activity
+chat_turn_event true
+chat_turn_event false
+check "a second reply keeps the dot, without a second alert" 'sleep 1 && marked_tabs_are "[1:done]" && [ "$(trace_count "notify: alert")" = 1 ]'
 act test-select-tab:1
 check "selecting the marked tab clears its marker" 'marked_tabs_are "[]"'
 
@@ -394,12 +421,14 @@ check "a question on the selected tab leaves it unmarked" 'marked_tabs_are "[]"'
 act test-select-tab:0
 check "leaving the tab does not bring back activity seen while selected" 'marked_tabs_are "[]"'
 activity_event '{"type":"question","data":{"id":"question","kind":"question"}}'
-check "a new question marks the unselected tab" 'sleep 0.5 && marked_tabs_are "[1]"'
+check "a new question marks the unselected tab with the pulsing dot" 'marked_tabs_are "[1:question~pulse]"'
+check "the question mark shows the question banner" 'wait_for "notify: banner .* | Zeus has a question$" 5'
+shot 8-tab-question
 act test-select-tab:1
 check "selecting the tab clears the question marker" 'marked_tabs_are "[]"'
 act test-select-tab:0
 activity_event '{"type":"question","data":{"id":"permission","kind":"permission"}}'
-check "a permission prompt marks the unselected tab" 'sleep 0.5 && marked_tabs_are "[1]"'
+check "a permission prompt marks the unselected tab" 'marked_tabs_are "[1:question~pulse]"'
 act test-select-tab:1
 check "selecting the tab clears the permission marker" 'marked_tabs_are "[]"'
 
@@ -408,7 +437,7 @@ activity_event '{"type":"wireframe","data":{"url":"/session/wireframe"}}'
 need "the embedded editor activity stream is open" 'activity_stream editor'
 check "the editor transcript on open leaves the tab unmarked" 'marked_tabs_are "[]"'
 activity_event '{"editor":true,"type":"chat-sync","data":{"chat_revision":1,"chat":[{"role":"agent","at":"2026-11-16T00:01:00Z","text":"A new editor reply"}]}}'
-check "a new wireframe reply marks its unselected chat tab" 'sleep 0.5 && marked_tabs_are "[1]"'
+check "a new wireframe reply marks its unselected chat tab" 'marked_tabs_are "[1:done]"'
 shot 8-tab-activity-wireframe
 act test-select-tab:1
 check "selecting the tab clears the wireframe marker" 'marked_tabs_are "[]"'
@@ -416,6 +445,86 @@ act test-select-tab:0
 activity_event '{"editor":true,"type":"chat-sync","data":{"chat_revision":2,"chat":[{"role":"agent","at":"2026-11-16T00:01:00Z","text":"A new editor reply","usage":{"output_tokens":24}}]}}'
 check "updating usage on the same wireframe reply leaves the tab unmarked" 'sleep 0.5 && marked_tabs_are "[]"'
 act test-select-tab:1
+
+# A turn that ends while a background shell still runs (Claude Code's status "shell"): the hollow ring, which fills into
+# the dot when the shell ends.
+launcher_event() {
+  activity_event "{\"type\":\"launcher\",\"data\":{\"bound\":\"$activity_session\",\"status\":\"$1\"}}"
+}
+launcher_event busy
+select_tab 0
+alerts="$(trace_count "notify: alert")"
+chat_turn_event true
+chat_turn_event false
+launcher_event shell
+check "a turn that ends with a background shell marks the tab with the ring" 'marked_tabs_are "[1:background]"'
+check "the ring has the background banner" \
+  'wait_for "notify: banner .* | Zeus finished - a background task is still running$" 5 && [ "$(trace_count "notify: alert")" = $((alerts + 1)) ]'
+shot 8-tab-background
+launcher_event idle
+check "the end of the background shell fills the ring into the dot, without a second alert" \
+  'marked_tabs_are "[1:done]" && sleep 0.5 && [ "$(trace_count "notify: alert")" = $((alerts + 1)) ]'
+# The launcher status comes first: the ring at once, and the transcript changes nothing.
+launcher_event busy
+sleep 0.5
+select_tab 1
+select_tab 0
+alerts="$(trace_count "notify: alert")"
+launcher_event shell
+chat_turn_event true
+chat_turn_event false
+check "a background status before the end of the transcript turn gives one ring and one alert" \
+  'sleep 1 && marked_tabs_are "[1:background]" && [ "$(trace_count "notify: alert background")" -ge 2 ] && [ "$(trace_count "notify: alert")" = $((alerts + 1)) ]'
+launcher_event idle
+
+# A click on a banner brings Zeus to the front with the tab of the banner.
+activity_event '{"type":"question","data":{"id":"banner","kind":"question"}}'
+marked_tabs_are "[1:question~pulse]" >/dev/null || true
+act test-banner-click:1
+check "a banner click selects the tab of the banner" 'wait_for "notify: open tab $activity_pid " 5 && marked_tabs_are "[]"'
+act test-selected-tab
+check "the tab of the banner is the selected tab" 'wait_for "selected tab: 1" 5'
+
+# The notification settings of the pages (docs/notification-bridge.md).
+notify_page() {
+  local count
+  count="$(trace_count "notify page:")"
+  act test-notify-page
+  wait_count "notify page:" "$((count + 1))" 5 >/dev/null && grep "notify page:" "$TRACE" | tail -1 | sed 's/.*notify page: //'
+}
+notify_last() { notify_page | python3 -c 'import json,sys; page=json.load(sys.stdin); print(json.dumps(page["events"][-1], sort_keys=True))'; }
+check "every Zeus page has window.zeusApp.notify" 'notify_page | grep -q "\"notify\":{\"version\":1}"'
+act 'test-post:{"type":"notify-settings"}'
+check "notify-settings answers with the defaults, the sounds, and the banner permission" \
+  'sleep 0.5 && notify_last | grep -q "\"bannerPermission\": \"granted\", \"settings\": {\"banners\": true, \"enabled\": true, \"sound\": true, \"soundId\": \"zeus-chime\", \"volume\": 50, \"when\": \"unseen\"}, \"sounds\": \[{\"id\": \"zeus-chime\", \"label\": \"Zeus chime\"}, {\"id\": \"glass\", \"label\": \"Glass\"}"'
+act 'test-post:{"type":"notify-settings-set","soundId":"tink","volume":20,"when":"always"}'
+check "notify-settings-set saves a subset of the settings" \
+  'sleep 0.5 && notify_last | grep -q "\"soundId\": \"tink\", \"volume\": 20, \"when\": \"always\"" && [ "$(defaults read "$PREFS_DOMAIN" notifySoundID)" = tink ]'
+act 'test-post:{"type":"notify-settings-set","volume":101,"soundId":"Basso"}'
+check "values that are not valid change nothing and the sender gets an error" \
+  'sleep 0.5 && notify_last | grep -q "\"error\": \"Not a valid value: soundId, volume.\".*\"soundId\": \"tink\", \"volume\": 20"'
+act 'test-post:{"type":"notify-sound-preview","soundId":"glass","volume":70}'
+check "notify-sound-preview plays the sound once at its volume" 'wait_for "notify: sound glass volume=70" 5'
+select_tab 0
+activity_event '{"type":"question","data":{"id":"settings","kind":"question"}}'
+check "the alert uses the sound and the volume of the settings" 'wait_for "notify: sound tink volume=20" 5'
+select_tab 1
+act 'test-post:{"type":"notify-settings-set","sound":false,"banners":false}'
+select_tab 0
+alerts="$(trace_count "notify: alert")"
+sounds="$(trace_count "notify: sound")"
+banners="$(trace_count "notify: banner .* | ")"
+activity_event '{"type":"question","data":{"id":"quiet","kind":"question"}}'
+check "with sound and banners off, the dot still shows, without a sound or a banner" \
+  'marked_tabs_are "[1:question~pulse]" && wait_count "notify: alert" $((alerts + 1)) 5 && sleep 0.5 && [ "$(trace_count "notify: sound")" = "$sounds" ] && [ "$(trace_count "notify: banner .* | ")" = "$banners" ]'
+act 'test-post:{"type":"notify-settings-set","enabled":false}'
+check "turning the notifications off clears the marks" 'marked_tabs_are "[]"'
+select_tab 1
+select_tab 0
+activity_event '{"type":"question","data":{"id":"off","kind":"question"}}'
+check "with the notifications off, nothing shows" 'sleep 1 && marked_tabs_are "[]" && [ "$(trace_count "notify: alert")" = $((alerts + 1)) ]'
+act 'test-post:{"type":"notify-settings-set","enabled":true,"sound":true,"banners":true,"when":"unseen","soundId":"zeus-chime","volume":50}'
+select_tab 1
 
 # Tab names: the project of the chat, until the user renames the tab. The app does not keep them.
 check "a new tab without a project is named Project" 'grep "tab selected: " "$TRACE" | tail -1 | grep -q " Project$"'
@@ -434,8 +543,10 @@ check "an empty name gives the tab the project name again" 'wait_for "tab name: 
 act "test-pick-project:No project"
 check "a tab without a project is named Project again" 'wait_for "tab name: Project project=- custom=-" 10'
 # "Go to the chat" in Zeus Editor: the chat page posts "chat-focus", and its tab (here the first, not selected) comes to the front.
+# A banner click before this also brought a tab to the front: the check waits for a new line.
+focused="$(trace_count "chat focused: ")"
 act test-chat-focus
-check "chat-focus brings the tab of that chat to the front" 'wait_for "chat focused: " 10 && pid="$(grep "chat focused: " "$TRACE" | tail -1 | awk "{print \$4}")" && grep "tab selected: " "$TRACE" | tail -1 | grep -q "tab selected: $pid "'
+check "chat-focus brings the tab of that chat to the front" 'wait_count "chat focused: " $((focused + 1)) 10 && pid="$(grep "chat focused: " "$TRACE" | tail -1 | awk "{print \$4}")" && grep "tab selected: " "$TRACE" | tail -1 | grep -q "tab selected: $pid "'
 check "chat-focus puts the keyboard in the chat page" 'grep "chat focused: " "$TRACE" | tail -1 | grep -q "page-has-keyboard=true"'
 act test-cmd-j
 check "the per-tab terminal opens" 'wait_for "terminal visible: .* true" 10'

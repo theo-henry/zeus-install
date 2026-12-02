@@ -103,7 +103,7 @@ XML
   check "the window has a Standard tab and an EU tab again" 'newest_page_loaded $PAGE_LOAD_LIMIT && sleep 1 && mode_bar_has "tabs=standard,eu"'
 
   # Restore after an app start: both tabs open again in their modes, with no Touch ID.
-  standard_pid="$(grep -o "session [0-9]* started (standard)" "$TRACE" | head -1 | awk '{print $2}')"
+  standard_pid="$(grep -o "session [0-9]* started (standard)" "$TRACE" | awk 'NR == 1 {print $2}')"
   standard_chat="$(grep "^$standard_pid session " "$STATE/sessions" | tail -1 | awk '{print $3}')"
   eu_chat="$(grep "^$eu2_pid session " "$STATE/sessions" | tail -1 | awk '{print $3}')"
   act test-keep-tabs-and-quit

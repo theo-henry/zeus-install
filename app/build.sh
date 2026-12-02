@@ -34,6 +34,8 @@ cp -R Resources/Terminal "$BUNDLE/Contents/Resources/"
 cp Resources/*.ttf "$BUNDLE/Contents/Resources/"
 cp Resources/*.woff "$BUNDLE/Contents/Resources/"
 cp Resources/zeus-logo.svg "$BUNDLE/Contents/Resources/"
+# The default sound of the tab notifications (made by make-chime.py).
+cp Resources/zeus-chime.wav "$BUNDLE/Contents/Resources/"
 cp Resources/AppIcon.icns "$BUNDLE/Contents/Resources/AppIcon.icns"
 # Dictation: the model list, the voice detector, and the notices of whisper.cpp, OpenSuperWhisper, Silero, and the models.
 cp Resources/dictation-models.json Resources/ggml-silero-v5.1.2.bin Resources/THIRD-PARTY-NOTICES.md "$BUNDLE/Contents/Resources/"

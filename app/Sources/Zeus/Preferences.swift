@@ -50,6 +50,15 @@ enum Preferences {
         get { defaults.stringArray(forKey: "dictationCustomWords") ?? [] }
         set { defaults.set(newValue, forKey: "dictationCustomWords") }
     }
+
+    /// The notification settings of the tabs (see `TabNotifier`); a new user has the defaults of `NotifySettings`.
+    static func notifySettings(soundIDs: [String]) -> NotifySettings {
+        NotifySettings.load(from: defaults, soundIDs: soundIDs)
+    }
+
+    static func setNotifySettings(_ settings: NotifySettings) {
+        settings.save(to: defaults)
+    }
 }
 
 /// Keeps the app in the Dock: adds it to the Dock's list of kept apps, then restarts the Dock.

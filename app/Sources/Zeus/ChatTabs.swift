@@ -125,6 +125,13 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate {
         if window.frame.origin == .zero { window.center() }
         NotificationCenter.default.addObserver(self, selector: #selector(tabNameChanged(_:)),
                                                name: .zeusTabNameChanged, object: nil)
+        // The person looks at the selected tab again: it has nothing unseen.
+        NotificationCenter.default.addObserver(self, selector: #selector(selectedTabSeen),
+                                               name: NSApplication.didBecomeActiveNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(selectedTabSeen),
+                                               name: NSWindow.didBecomeMainNotification, object: window)
+        NotificationCenter.default.addObserver(self, selector: #selector(notifySettingsChanged),
+                                               name: .zeusNotifySettingsChanged, object: nil)
     }
 
     @available(*, unavailable)
@@ -147,13 +154,16 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate {
     func select(_ tab: ChatTab) {
         guard tabs.contains(where: { $0 === tab }) else { return }
         let changed = selectedTab !== tab
+        let previous = selectedTab
         // Speech to text stops in the tab that the user leaves; its page keeps the text.
         if changed, let previous = selectedTab {
             SpeechService.shared.stop(in: previous.webView, reason: "tab hidden")
             previous.rememberKeyboard()
         }
         selectedTab = tab
-        tab.hasActivity = false
+        // The person saw the tab that they leave, and sees the tab that they open.
+        if changed, let previous { seen(previous) }
+        seen(tab)
         for other in tabs { other.view.isHidden = other !== tab }
         window?.title = tab.tabName.title
         strip.reload()
@@ -196,6 +206,7 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate {
         guard let index = tabs.firstIndex(where: { $0 === tab }) else { return }
         tabs.remove(at: index)
         tab.view.removeFromSuperview()
+        TabNotifier.shared.removeBanner(tabID: tab.id)
         tab.host = nil
         if tabs.isEmpty {
             selectedTab = nil
@@ -214,10 +225,42 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate {
         strip.modeBar.update(tab: tab)
     }
 
-    func recordActivity(in tab: ChatTab) {
-        guard tab !== selectedTab, !tab.hasActivity, let item = strip.item(of: tab) else { return }
-        tab.hasActivity = true
-        item.updateBorder()
+    /// A page of the tab reports activity (`TabActivity`): the mark of the tab, its sound, and its banner (`TabNotice`).
+    func recordActivity(_ event: TabActivityEvent, in tab: ChatTab) {
+        guard tabs.contains(where: { $0 === tab }) else { return }
+        let settings = TabNotifier.shared.settings
+        guard settings.enabled else { return }
+        let outcome = TabNotice.receive(event, mark: tab.mark, inFront: isInFront(tab), when: settings.when)
+        if outcome.mark != tab.mark {
+            Trace.log("tab mark: \(tab.session.pid) \(tab.mark.rawValue) -> \(outcome.mark.rawValue)")
+            tab.mark = outcome.mark
+            strip.item(of: tab)?.showMark(animation: outcome.animation)
+        }
+        if let alert = outcome.alert { TabNotifier.shared.alert(alert, tabID: tab.id, tabName: tab.tabName.title) }
+    }
+
+    /// The person looks at this tab now: the selected tab of the main window, while Zeus is the active app.
+    private func isInFront(_ tab: ChatTab) -> Bool {
+        guard tab === selectedTab, let window, NSApp.isActive, window.isMainWindow, !window.isMiniaturized else { return false }
+        return window.occlusionState.contains(.visible)
+    }
+
+    private func seen(_ tab: ChatTab) {
+        TabNotifier.shared.removeBanner(tabID: tab.id)
+        guard tab.mark != .none else { return }
+        tab.mark = .none
+        strip.item(of: tab)?.showMark(animation: nil)
+    }
+
+    @objc private func selectedTabSeen() {
+        guard let selectedTab, isInFront(selectedTab) else { return }
+        seen(selectedTab)
+    }
+
+    /// With the notifications off, no tab keeps a mark.
+    @objc private func notifySettingsChanged() {
+        guard !TabNotifier.shared.settings.enabled else { return }
+        tabs.forEach(seen)
     }
 
     /// A tab switched its mode: its label shows its new mode, and the title bar the mode of the selected tab.
@@ -236,7 +279,10 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate {
     /// Test action: what the mode bar of this window shows.
     var modeBarState: String { strip.modeBar.state }
     var weekCost: WeekCostView { strip.modeBar.weekCost }
-    var markedTabs: [Int] { tabs.indices.filter { strip.item(of: tabs[$0])?.showsActivity == true } }
+    /// The tabs that show a mark: "<index>:<mark>", with "~pulse" while the question glow pulses.
+    var markedTabs: [String] {
+        tabs.indices.compactMap { index in strip.item(of: tabs[index])?.markState.map { "\(index):\($0)" } }
+    }
     #endif
 
     #if DEBUG
@@ -489,6 +535,8 @@ private final class TabItemView: NSView, NSTextFieldDelegate {
     private var labelAfterBadge: NSLayoutConstraint!
     private var labelAtStart: NSLayoutConstraint!
     private let closeButton = HoverButton(symbol: "xmark", label: "Close Tab")
+    /// The mark of the tab, where its close button shows under the pointer.
+    private let markView = TabMarkView()
     private var field: NSTextField?
     private var selected = false
     private var hovering = false { didSet { updateAppearance() } }
@@ -512,6 +560,7 @@ private final class TabItemView: NSView, NSTextFieldDelegate {
         closeButton.target = self
         closeButton.action = #selector(closeTab)
         addSubview(closeButton)
+        addSubview(markView)
         // As wide as the maximum while there is room, narrower when the window has many tabs.
         let preferred = widthAnchor.constraint(equalToConstant: Self.width.max)
         preferred.priority = .defaultLow
@@ -526,6 +575,8 @@ private final class TabItemView: NSView, NSTextFieldDelegate {
             closeButton.leadingAnchor.constraint(greaterThanOrEqualTo: label.trailingAnchor, constant: 4),
             closeButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -3),
             closeButton.centerYAnchor.constraint(equalTo: centerYAnchor),
+            markView.centerXAnchor.constraint(equalTo: closeButton.centerXAnchor),
+            markView.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
         labelAfterBadge = label.leadingAnchor.constraint(equalTo: badge.trailingAnchor, constant: 6)
         labelAtStart = label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12)
@@ -547,30 +598,49 @@ private final class TabItemView: NSView, NSTextFieldDelegate {
         labelAtStart.isActive = !eu
         labelAfterBadge.isActive = eu
         toolTip = eu ? "\(name) (EU chat)" : name
-        setAccessibilityLabel(eu ? "\(name), EU" : name)
         setAccessibilityValue(selected)
         updateAppearance()
+        updateAccessibility()
+    }
+
+    /// The name, "EU" for an EU tab, and what the mark says.
+    private func updateAccessibility() {
+        var text = isEU ? "\(name), EU" : name
+        switch selected ? TabMark.none : tab?.mark ?? .none {
+        case .done: text += ", finished"
+        case .question: text += ", has a question"
+        case .background: text += ", finished, a background task is still running"
+        case .none: break
+        }
+        setAccessibilityLabel(text)
     }
 
     private func updateAppearance() {
         let renaming = field != nil
         layer?.backgroundColor = (selected ? TabColors.selected : hovering ? TabColors.hover : .clear).cgColor
-        updateBorder()
+        layer?.borderWidth = 1
+        layer?.borderColor = (selected ? TabColors.selectedBorder : TabColors.border).cgColor
         label.font = selected ? Self.selectedFont : Self.font
         label.textColor = selected ? TabColors.text : TabColors.dimText
         label.isHidden = renaming
         badge.isHidden = renaming || !isEU
         closeButton.isHidden = renaming || !(selected || hovering)
+        // The close button takes the place of the mark under the pointer.
+        markView.isHidden = renaming || !closeButton.isHidden
+        // A new tab item (the strip reloads) shows the mark that the tab has, without the pop-in.
+        let mark = selected ? TabMark.none : tab?.mark ?? .none
+        if markView.mark != mark { markView.show(mark, animation: nil) }
     }
 
-    func updateBorder() {
-        let marked = !selected && tab?.hasActivity == true
-        layer?.borderWidth = marked ? 2 : 1
-        layer?.borderColor = (marked ? TabColors.focus : selected ? TabColors.selectedBorder : TabColors.border).cgColor
+    /// The tab has a new mark: it comes in with its animation.
+    func showMark(animation: TabMarkAnimation?) {
+        let mark = selected ? TabMark.none : tab?.mark ?? .none
+        markView.show(mark, animation: animation)
+        updateAccessibility()
     }
 
     #if DEBUG
-    var showsActivity: Bool { layer?.borderWidth == 2 && layer?.borderColor == TabColors.focus.cgColor }
+    var markState: String? { markView.isHidden || markView.mark == .none ? nil : markView.state }
     #endif
 
     override func updateTrackingAreas() {

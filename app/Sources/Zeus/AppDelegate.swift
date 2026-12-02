@@ -55,6 +55,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         statusMenu.app = self
         statusMenu.update()
         AppUpdate.shared.app = self
+        // Before a banner click that started the app can come in.
+        TabNotifier.shared.chatPages = { [weak self] in self?.chatPages ?? [] }
+        TabNotifier.shared.openTab = { [weak self] id in self?.openTab(id: id) }
+        TabNotifier.shared.start()
         listenForTestActions()
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willPowerOffNotification, object: nil,
                                                           queue: .main) { [weak self] _ in
@@ -379,6 +383,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     /// The chat pages of all tabs, for the update events.
     var chatPages: [WKWebView] { chatTabs.map(\.webView) }
+
+    /// A banner click: Zeus comes to the front with the tab of the banner, or with its chats when that tab has closed.
+    private func openTab(id: String) {
+        if let tab = chatTabs.first(where: { $0.id == id }), let host = tab.host {
+            Trace.log("notify: open tab \(tab.session.pid) \(tab.tabName.title)")
+            host.bringToFront(tab)
+        } else {
+            Trace.log("notify: open tab: the tab has closed")
+            Front.activate()
+            if let window = chatWindows.last?.window { Front.show(window) }
+        }
+    }
 
     /// The number of tabs where Zeus works, a message is on its way, or Zeus starts: the update waits for them.
     func busyTabCount(completion: @escaping (Int) -> Void) {
@@ -968,7 +984,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 host.select(host.tabs[index])
             case "test-tab-activity":
                 guard let host = self.chatTabs.last?.host else { break }
-                Trace.log("marked tabs: \(host.markedTabs)")
+                Trace.log("marked tabs: [\(host.markedTabs.joined(separator: ","))]")
+            // "test-banner-click:<n>" clicks the banner of tab n (0 is the first) of the last tab's window.
+            case "test-banner-click":
+                guard let host = self.chatTabs.last?.host, let index = Int(argument), host.tabs.indices.contains(index) else { break }
+                TabNotifier.shared.bannerClicked(tabID: host.tabs[index].id)
+            case "test-selected-tab":
+                guard let host = self.chatTabs.last?.host else { break }
+                Trace.log("selected tab: \(host.selectedTab.flatMap { tab in host.tabs.firstIndex { $0 === tab } } ?? -1)")
+            // What the chat page of the last tab has of the notification bridge.
+            case "test-notify-page":
+                self.chatTabs.last?.webView.evaluateJavaScript("JSON.stringify({notify: window.zeusApp?.notify ?? null, events: window.notifyEvents ?? null})") { result, error in
+                    Trace.log("notify page: \(result ?? error?.localizedDescription ?? "empty")")
+                }
             case "test-keyboard":
                 guard let tab = self.chatTabs.last?.host?.selectedTab else { break }
                 tab.webView.evaluateJavaScript("JSON.stringify(document.querySelector('textarea')?.value ?? null)") { result, _ in
