@@ -584,6 +584,24 @@ check "the click in the chat box moves the keyboard back" 'wait_count "keyboard:
 act test-next-tab
 act test-next-tab
 check "a tab that shows again with its terminal open gives the keyboard back to its chat" 'keyboard_has " chat message="'
+# Full screen, twice: the tabs move to the left edge, where the window buttons were, and the bar of the title bar and
+# toolbar hides with the menu bar. A bar that always shows covers the tabs (white under a light page).
+# Full screen needs its own Space: the window comes in front for these few seconds.
+layout_has() {
+  local before
+  before="$(grep -c "window layout: " "$TRACE" || true)"
+  act test-window-layout
+  wait_count "window layout: " $((before + 1)) 10 >/dev/null && grep "window layout: " "$TRACE" | tail -1 | grep -qF -- "$1"
+}
+check "before full screen, the tabs start after the window buttons" 'layout_has "fullScreen=false firstTab=80 toolbar=-"'
+for round in 1 2; do
+  act test-full-screen
+  check "full screen ($round): the tabs start at the left edge and the toolbar bar hides" \
+    'sleep 3 && layout_has "fullScreen=true firstTab=12 toolbar=auto-hide"'
+  shot "9-full-screen-$round"
+  act test-full-screen
+  check "after full screen ($round): the tabs start after the window buttons again" 'sleep 3 && layout_has "fullScreen=false firstTab=80 toolbar=-"'
+done
 act test-draft
 sleep 0.3
 act test-send

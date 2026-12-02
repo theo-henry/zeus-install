@@ -47,6 +47,7 @@ A small native macOS app (Swift, AppKit, and SwiftUI) that starts Zeus without T
   with **Try again** and **Run the Zeus Setup**.
 - **Tabs.** Cmd+T (or its shortcut in the settings) opens a tab with its own `zeus` session and chat.
   The app draws the tabs in the title bar in the Zeus chat theme; the + button also opens a tab, and Control-Tab and Control-Shift-Tab show the next and the previous tab.
+  In full screen, the tabs stay at the top; the window buttons show only with the menu bar, when the pointer goes to the top of the screen.
   An unselected tab gets a pink mark (Apolix Nebula Pink, #F4ACB7) when Zeus finishes a turn, asks for input or permission, or sends a new message in the wireframe editor:
   a dot that pops in and stays still when Zeus is done, the same dot with a slow glow pulse while a question waits, and a hollow ring when Zeus is done but a background shell or task still runs.
   When that task ends, the ring fills into the dot.
@@ -473,6 +474,7 @@ It presses the app's buttons through the debug test actions and checks the trace
    `"chat-focus"` from the chat page of a tab that is not selected shows that tab with the keyboard in its chat page; Cmd+J shows the terminal and its input reaches that session;
    with the terminal open, a click in the chat box takes the keyboard, and a one-line and a multi-line paste go into the chat box, not into the terminal;
    after a click in the terminal, a paste reaches its session; a tab that shows again gives the keyboard back to the part that had it;
+   in full screen, twice, the tabs start at the left edge and the bar of the title bar hides with the menu bar, and after full screen the tabs start after the window buttons again;
    a close while Zeus works waits for the turn; closing one tab keeps the others; a chat that cannot answer the close check
    (older editor plugin) waits 3 s, then **Close anyway** closes it; **Close anyway** also stops a busy tab; quitting stops every session.
 2. One tab has unsent text and one tab is busy: a logout that another app cancels changes nothing, a later quit asks about both tabs,

@@ -1065,6 +1065,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             case "test-mode-bar":
                 let host = self.chatTabs.last?.host
                 Trace.log("mode bar: \(host?.modeBarState ?? "none") tabs=\((host?.tabs ?? []).map { $0.mode.rawValue }.joined(separator: ","))")
+            // Full screen: "test-full-screen" enters or leaves it, as View > Enter Full Screen does, in the last tab's window;
+            // "test-window-layout" writes where its tabs start and how its toolbar shows in full screen.
+            case "test-full-screen": self.chatTabs.last?.host?.window?.toggleFullScreen(nil)
+            case "test-window-layout":
+                Trace.log("window layout: \(self.chatTabs.last?.host?.layoutState ?? "none")")
             case "test-store":
                 guard let tab = self.chatTabs.last else { break }
                 let store = tab.webView.configuration.websiteDataStore
