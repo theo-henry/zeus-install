@@ -287,6 +287,13 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate {
     var markedTabs: [String] {
         tabs.indices.compactMap { index in strip.item(of: tabs[index])?.markState.map { "\(index):\($0)" } }
     }
+    /// Where the tabs start, and whether the toolbar bar of full screen hides until the pointer goes to the top of the screen.
+    var layoutState: String {
+        guard let window else { return "none" }
+        let fullScreen = window.styleMask.contains(.fullScreen)
+        let toolbar = !fullScreen ? "-" : NSApp.presentationOptions.contains(.autoHideToolbar) ? "auto-hide" : "always"
+        return "fullScreen=\(fullScreen) firstTab=\(strip.firstTabFrame.map { "\(Int($0.minX))" } ?? "-") toolbar=\(toolbar)"
+    }
     #endif
 
     #if DEBUG
@@ -309,6 +316,22 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate {
         guard let selectedTab else { return true }
         close(selectedTab)
         return false
+    }
+
+    /// In full screen, macOS shows the title bar and its toolbar in a bar of their own, above the top of the window,
+    /// in the window colour (white under a light page). That bar covered the tabs all the time; now it shows only
+    /// with the menu bar, when the pointer goes to the top of the screen, as the title bar of a window in full screen.
+    func window(_ window: NSWindow, willUseFullScreenPresentationOptions proposedOptions: NSApplication.PresentationOptions = [])
+        -> NSApplication.PresentationOptions {
+        proposedOptions.union(.autoHideToolbar)
+    }
+
+    /// The window buttons go in full screen and come back after it: the tabs move to the left edge and back.
+    func windowDidEnterFullScreen(_ notification: Notification) { strip.needsLayout = true }
+    func windowDidExitFullScreen(_ notification: Notification) {
+        strip.needsLayout = true
+        // Tests (ZEUS_APP_TEST_BACKGROUND): the window goes back behind the windows of other apps.
+        if Front.background { Front.show(window) }
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -398,9 +421,6 @@ final class TabStripView: NSView {
             modeBar.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
             modeBar.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
-        for name in [NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] {
-            NotificationCenter.default.addObserver(self, selector: #selector(windowStyleChanged), name: name, object: nil)
-        }
     }
 
     @available(*, unavailable)
@@ -418,8 +438,6 @@ final class TabStripView: NSView {
         updateLeadingInset()
     }
 
-    @objc private func windowStyleChanged() { needsLayout = true }
-
     /// Room for the window buttons, which macOS hides in full screen.
     private func updateLeadingInset() {
         guard let window else { return }
@@ -429,6 +447,11 @@ final class TabStripView: NSView {
         }
         if leadingConstraint.constant != inset { leadingConstraint.constant = inset }
     }
+
+    #if DEBUG
+    /// Test only: the frame of the first tab, in window points.
+    var firstTabFrame: NSRect? { stack.arrangedSubviews.first.map { $0.convert($0.bounds, to: nil) } }
+    #endif
 
     // MARK: Moving and zooming the window from the empty part of the strip
 
