@@ -16,7 +16,10 @@ final class ChatTab: NSObject {
     private(set) var webView: WKWebView!
     /// The name of the tab: the project of the chat, or a name that the user gave it.
     let tabName = TabName()
-    var hasActivity = false
+    /// The tab in the banners of its notifications (`TabNotifier`).
+    let id = UUID().uuidString
+    /// What the tab has that the person did not see yet (`TabNotice`). The tab strip shows it on a tab that does not show.
+    var mark = TabMark.none
     /// The phase of the tab, its close request, and its mode switch (`TabLifecycle`). Each change goes through it.
     private(set) var lifecycle = TabLifecycle()
     /// The loading screen, above the chat page until the hand-over.
@@ -343,6 +346,7 @@ final class ChatTab: NSObject {
     private func handle(_ body: Any) {
         if let message = body as? [String: Any] {
             if let project = TabName.project(from: message) { tabName.setProject(project) }
+            if let event = TabActivityEvent(message: message) { host?.recordActivity(event, in: self) }
             return
         }
         guard let message = body as? String else { return }
@@ -369,7 +373,6 @@ final class ChatTab: NSObject {
             return
         }
         switch message {
-        case TabActivity.message: host?.recordActivity(in: self)
         case "chat-ready":
             switch lifecycle.phase {
             case .loading: handOver()

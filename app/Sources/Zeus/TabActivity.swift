@@ -2,8 +2,13 @@ import WebKit
 
 /// Observe the live events already consumed by the Zeus chat and editor pages.
 /// The wireframe editor can be a same-origin frame inside the chat, or its own window.
+/// The script posts `{type: "tab-activity", kind, background?}` (`TabActivityEvent`):
+/// - `done`: a turn of the chat ended, a push ended, or the wireframe editor has a new reply. `background: true` when
+///   Claude Code still runs a background shell or task after the turn (its launcher status "shell").
+/// - `question`: a question, a permission prompt, or a terminal dialog waits for an answer.
+/// - `background-ended`: the background shell of a done chat ended (the status goes from "shell" to "idle").
 enum TabActivity {
-    static let message = "tab-activity"
+    static let message = TabActivityEvent.messageType
 
     static let script = WKUserScript(source: #"""
         (() => {
@@ -15,7 +20,8 @@ enum TabActivity {
 
           const bridge = window.webkit?.messageHandlers?.zeusApp;
           if (!bridge) return;
-          const mark = () => bridge.postMessage("tab-activity");
+          const post = (kind, background) => bridge.postMessage(
+            background ? { type: "tab-activity", kind, background: true } : { type: "tab-activity", kind });
           const listen = (stream, type, receive) => stream.addEventListener(type, (event) => {
             let data;
             try { data = JSON.parse(event.data); } catch { return; }
@@ -39,29 +45,45 @@ enum TabActivity {
           function questionOpened({ id }) {
             if (typeof id !== "string" || questions.has(id)) return;
             questions.add(id);
-            mark();
+            post("question");
           }
           if (chat) {
             let session;
             let turnOpen;
             let dialog;
             let launcher;
+            // Claude Code's status "shell": the turn ended, and a background shell or task still runs.
+            const shell = () => launcher?.status === "shell";
+            // The launcher status can come a moment after the end of the turn in the transcript: the done report waits
+            // for it, so that its banner names the background task. A later "shell" status still turns the dot into the ring.
+            let doneTimer;
+            function turnDone() {
+              clearTimeout(doneTimer);
+              doneTimer = setTimeout(() => post("done", shell()), 400);
+            }
             function launcherChanged(data) {
+              const same = data.bound && data.bound === launcher?.bound;
               // The transcript is the usual source of turn changes. While the live chat
               // is out of view or has no transcript, the launcher still reports its work.
-              if (turnOpen === undefined && data.bound && data.bound === launcher?.bound &&
-                  ["busy", "waiting"].includes(launcher.status) && data.status === "idle") mark();
+              if (turnOpen === undefined && same &&
+                  ["busy", "waiting"].includes(launcher.status) && data.status === "idle") post("done");
+              if (same && launcher.status !== "shell" && data.status === "shell" && turnOpen !== true) {
+                clearTimeout(doneTimer);
+                post("done", true);
+              }
+              if (same && launcher.status === "shell" && data.status === "idle") post("background-ended");
               launcher = { bound: data.bound, status: data.status };
               const next = data.dialog ? JSON.stringify([
                 data.dialog.title, data.dialog.body, data.dialog.options?.map(({ label }) => label),
                 data.dialog.fields?.map(({ label }) => label),
               ]) : null;
-              if (next && next !== dialog) mark();
+              if (next && next !== dialog) post("question");
               dialog = next;
             }
             function turnChanged(state) {
               if (typeof state?.turnOpen !== "boolean") return;
-              if (turnOpen && !state.turnOpen) mark();
+              if (turnOpen && !state.turnOpen) turnDone();
+              if (state.turnOpen) clearTimeout(doneTimer);
               turnOpen = state.turnOpen;
             }
             observe("EventSource", (stream) => {
@@ -78,7 +100,7 @@ enum TabActivity {
                 if (session && data.session_id === session) turnChanged(data.state);
               });
               listen(stream, "items", (data) => {
-                if (data.items?.some((item) => item.tone === "push-done" || item.tone === "push-failed")) mark();
+                if (data.items?.some((item) => item.tone === "push-done" || item.tone === "push-failed")) post("done");
               });
               listen(stream, "launcher", launcherChanged);
               listen(stream, "question", questionOpened);
@@ -98,7 +120,7 @@ enum TabActivity {
               const last = chat.findLast((entry) => entry?.role === "agent" || entry?.role === "editor");
               // A transcript sync also happens when an existing message gets a receipt or usage.
               const next = last ? JSON.stringify([last.role, last.at, last.kind, last.text]) : null;
-              if (incoming !== undefined && next && next !== incoming) mark();
+              if (incoming !== undefined && next && next !== incoming) post("done");
               incoming = next;
             }
             function receive({ type, data }) {

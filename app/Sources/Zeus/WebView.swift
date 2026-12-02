@@ -37,12 +37,14 @@ final class WebViewHandler: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
     }
 
     /// Runs at document start in every Zeus page: `window.zeusApp.speech` (speech to text, see `SpeechService`),
-    /// `window.zeusApp.shortcuts` (the app action ids of the settings, see `ShortcutSettings`), and
-    /// `window.zeusApp.update` (the app update of the settings, see `AppUpdate`).
+    /// `window.zeusApp.shortcuts` (the app action ids of the settings, see `ShortcutSettings`),
+    /// `window.zeusApp.update` (the app update of the settings, see `AppUpdate`), and
+    /// `window.zeusApp.notify` (the notification settings, see `TabNotifier`).
     /// A page that replaces `window.zeusApp` (for its close check) keeps them: the property gives back
     /// the page's object with them added.
     static let pageBridgeScript: WKUserScript = {
-        let info: [String: Any] = ["speech": SpeechService.pageInfo, "shortcuts": ShortcutSettings.pageInfo, "update": AppUpdate.pageInfo]
+        let info: [String: Any] = ["speech": SpeechService.pageInfo, "shortcuts": ShortcutSettings.pageInfo, "update": AppUpdate.pageInfo,
+                                   "notify": TabNotifier.pageInfo]
         let json = String(decoding: (try? JSONSerialization.data(withJSONObject: info, options: [.sortedKeys])) ?? Data("{}".utf8),
                           as: UTF8.self)
         return WKUserScript(source: """
@@ -253,7 +255,7 @@ private final class ScriptBridge: NSObject, WKScriptMessageHandler {
     init(handler: WebViewHandler) { self.handler = handler }
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         // The activity marker also accepts the same-origin editor in the chat's wireframe panel.
-        if message.body as? String == TabActivity.message {
+        if let body = message.body as? [String: Any], body["type"] as? String == TabActivity.message {
             guard let url = message.frameInfo.request.url,
                   let page = message.webView?.url,
                   ["http", "https"].contains(url.scheme), WebViewHandler.isLocal(url),
@@ -272,6 +274,8 @@ private final class ScriptBridge: NSObject, WKScriptMessageHandler {
         if ShortcutSettings.shared.handle(message.body) { return }
         // "Check for updates" and "Update now" in the settings: the answer goes to the page that asked.
         if AppUpdate.shared.handle(message.body, from: message.webView) { return }
+        // The notification settings: the answer goes to the page that asked, and each change to every page that asked before.
+        if TabNotifier.shared.handle(message.body, from: message.webView) { return }
         handler?.onScriptMessage?(message.body)
     }
 }

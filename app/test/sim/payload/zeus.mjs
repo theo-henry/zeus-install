@@ -95,6 +95,9 @@ for(const option of document.querySelectorAll('.project-menu [role="option"]'))o
 // Like the settings pop-up of the Zeus chat: the app menu item Settings… (Cmd+,) opens it.
 // Like "Check for updates" in the settings of the Zeus chat: the page keeps the update events of the app.
 window.updateEvents=[];
+// Like the Notifications section of the settings: the page keeps the notification events of the app.
+window.notifyEvents=[];
+window.zeusNotify={onEvent(e){window.notifyEvents.push(e);}};
 window.zeusApp={openSettings(){window.settingsOpened=(window.settingsOpened||0)+1;},onUpdateEvent(e){window.updateEvents.push(e);},closeState:async()=>{
  if(document.getElementById('zeus-message').value.trim())return {safe_to_close:false,reason:'composer-draft'};
  if(pending)return {safe_to_close:false,reason:'busy'};

@@ -47,8 +47,11 @@ A small native macOS app (Swift, AppKit, and SwiftUI) that starts Zeus without T
   with **Try again** and **Run the Zeus Setup**.
 - **Tabs.** Cmd+T (or its shortcut in the settings) opens a tab with its own `zeus` session and chat.
   The app draws the tabs in the title bar in the Zeus chat theme; the + button also opens a tab, and Control-Tab and Control-Shift-Tab show the next and the previous tab.
-  An unselected tab gets a blue outline when Zeus finishes a turn, asks for input or permission, or sends a new message in the wireframe editor.
-  Selecting the tab clears the outline.
+  An unselected tab gets a pink mark (Apolix Nebula Pink, #F4ACB7) when Zeus finishes a turn, asks for input or permission, or sends a new message in the wireframe editor:
+  a dot that pops in and stays still when Zeus is done, the same dot with a slow glow pulse while a question waits, and a hollow ring when Zeus is done but a background shell or task still runs.
+  When that task ends, the ring fills into the dot.
+  Selecting the tab clears the mark.
+  See **Notifications** for the sound and the macOS banner of a new mark.
   A tab has the name of the project that its chat shows, or **Project** without a project.
   Right-click a tab and choose **Rename Tab…** to give it a name: Return saves, Escape cancels, and an empty name gives back the project name.
   A renamed tab keeps its name when the project changes.
@@ -200,6 +203,15 @@ A small native macOS app (Swift, AppKit, and SwiftUI) that starts Zeus without T
   One recognition runs at a time, from its start until it stops (also while Whisper processes): a start while one runs gets "busy".
   The recognition stops (with its final text) when its tab or Zeus Editor tab goes out of view, and ends at once when its tab, window, or page closes, and when the app quits.
   The third-party notices of whisper.cpp, OpenSuperWhisper, Silero VAD, and the Whisper models are in `Resources/THIRD-PARTY-NOTICES.md` (also in the app bundle).
+- **Notifications.** With a new tab mark (see **Tabs**), the app plays a soft sound and shows a macOS banner (`Sources/Zeus/TabNotifier.swift`, `Sources/Zeus/TabNotice.swift`, `Sources/Zeus/TabMarkView.swift`).
+  The banner has the tab name as its title, the Zeus app icon, and the body `Zeus finished`, `Zeus has a question`, or `Zeus finished - a background task is still running`.
+  A click on a banner brings Zeus to the front with that tab.
+  The settings are app-wide: notifications on or off, the sound on or off, the sound (the Zeus chime, the default, or a soft macOS sound), its volume, banners on or off, and when: **Only when I'm not looking** (the default) or **Always**.
+  "Not looking" means that the tab is not the selected tab of the main window of the active app.
+  A new user has notifications, the sound at volume 50, and banners on; macOS asks for the banner permission before the first banner.
+  The settings pop-up of Zeus Editor shows them; at document start, every Zeus page gets `window.zeusApp.notify = {version: 1}`.
+  [docs/notification-bridge.md](../docs/notification-bridge.md) is the contract: the messages of the page, the settings event, and the rules of the marks.
+  `make-chime.py` makes the Zeus chime (`Resources/zeus-chime.wav`).
 - **Links.** Pages on 127.0.0.1 stay in the app (pop-ups open in a new app window). Other links open in the default browser.
 
 ## Build
@@ -244,11 +256,13 @@ It also starts a release build of the app with `ZEUS_APP_TRACE` and checks that 
 `ZEUS_APP_TEST_PAGE_LOAD_WAIT=<seconds>` replaces the 2.5 s that the first chat waits for "chat-ready" after its page loaded.
 `ZEUS_APP_NO_MODEL_DOWNLOAD=1` turns off the download of the dictation models; dictation then uses a model that is already on the Mac, or Apple's recognizer.
 The tests set it.
+`ZEUS_APP_TEST_NOTIFY=trace` writes the notification sounds and banners to the trace instead of playing and showing them.
+With it, `ZEUS_APP_TEST_BANNER_PERMISSION=granted|denied|not-determined` gives the banner permission (default `not-determined`, which the first request makes `granted`).
 `ZEUS_APP_TEST_ID=<id>` makes the test actions reach only this app copy.
 `ZEUS_APP_TEST_VAULT_AUTH=allow|cancel|fail` replaces Touch ID for the EU vault with that answer (the test action `test-vault-auth:<answer>` changes it).
 `ZEUS_APP_TEST_JAIL=1` starts Standard sessions in the read block also on a Mac without an EU vault.
 `ZEUS_APP_TEST_KEYCHAIN=/path/to/file.keychain-db` keeps the EU vault key in that keychain file instead of the login keychain.
-`ZEUS_APP_DEFAULTS_SUITE=<domain>` makes the app read and write its settings (`setupDone`, `showMenuBar`, and the dictation settings) in that defaults domain instead of `io.github.theo-henry.zeus`.
+`ZEUS_APP_DEFAULTS_SUITE=<domain>` makes the app read and write its settings (`setupDone`, `showMenuBar`, the dictation settings, and the notification settings) in that defaults domain instead of `io.github.theo-henry.zeus`.
 `ZEUS_APP_TEST_BACKGROUND=1` makes the app never come to the front: it does not activate and puts its windows behind the windows of other apps.
 Its pages keep running and drawing while other windows cover them.
 The tests in `app/test` set it, so they do not come in front of your work.
@@ -328,6 +342,16 @@ app/test/tab-lifecycle/run.sh
 It tests the lifecycle of a chat tab (`Sources/Zeus/TabLifecycle.swift`) without app copies and without WebKit: each legal transition of the phases and that every other transition is refused,
 the epoch that stops a timer or a callback of an earlier phase or of the session before a mode switch, what the phase tells a close, a quit, a mode switch, and an update,
 Settings… before the chat page has loaded, the mode switch of the tab, and the close request.
+
+## Test the tab notifications
+
+```bash
+app/test/tab-notify/run.sh
+```
+
+It tests the tab notifications (`Sources/Zeus/TabNotice.swift` and `Sources/Zeus/TabMarkView.swift`) without app copies and without WebKit: the activity messages of the pages,
+each change of a tab mark (done, question, background, the ring that fills into the dot) and which change alerts, **Only when I'm not looking** and **Always** for the tab in front,
+the banner texts, the default settings, saved and damaged settings, the fields of `notify-settings-set`, and the layers of the pink dot and ring, with and without Reduce motion.
 
 ## Test the EU week
 
@@ -443,6 +467,9 @@ It presses the app's buttons through the debug test actions and checks the trace
    with `--no-open` and the globe hand-over; a close with unsent text waits and can be cancelled; closing the window stops `zeus` with SIGTERM;
    Cmd+T tabs start separate sessions and come in without the hand-over; a tab takes the name of the project picked in its chat,
    keeps a name given with Rename, and gets the project name again after an empty name;
+   a done turn, a question, a permission prompt, and a wireframe reply mark a tab that is not selected (the dot, the pulsing dot, and the ring of a turn that ends with a background shell, which fills into the dot when the shell ends),
+   with the sound and the banner of the settings once per mark, and the first banner asks for the banner permission; a banner click selects its tab;
+   the notification bridge answers with the settings, saves a subset, refuses values that are not valid, plays a preview, and with the notifications off no tab gets a mark;
    `"chat-focus"` from the chat page of a tab that is not selected shows that tab with the keyboard in its chat page; Cmd+J shows the terminal and its input reaches that session;
    with the terminal open, a click in the chat box takes the keyboard, and a one-line and a multi-line paste go into the chat box, not into the terminal;
    after a click in the terminal, a paste reaches its session; a tab that shows again gives the keyboard back to the part that had it;
