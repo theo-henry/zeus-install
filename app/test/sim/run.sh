@@ -593,14 +593,19 @@ layout_has() {
   act test-window-layout
   wait_count "window layout: " $((before + 1)) 10 >/dev/null && grep "window layout: " "$TRACE" | tail -1 | grep -qF -- "$1"
 }
-check "before full screen, the tabs start after the window buttons" 'layout_has "fullScreen=false firstTab=80 toolbar=-"'
+# The window buttons end at a different place on each macOS version (CI: 86, macOS 27: 80), so the test keeps the
+# place of the first tab before full screen and checks that it comes back.
+act test-window-layout
+wait_for "window layout: " 10 || true
+normal_tab="$(grep "window layout: " "$TRACE" | tail -1 | sed -n 's/.*fullScreen=false firstTab=\([0-9]*\) toolbar=-.*/\1/p' || true)"
+check "before full screen, the tabs start after the window buttons (at $normal_tab)" '[ -n "$normal_tab" ] && [ "$normal_tab" -gt 60 ]'
 for round in 1 2; do
   act test-full-screen
   check "full screen ($round): the tabs start at the left edge and the toolbar bar hides" \
     'sleep 3 && layout_has "fullScreen=true firstTab=12 toolbar=auto-hide"'
   shot "9-full-screen-$round"
   act test-full-screen
-  check "after full screen ($round): the tabs start after the window buttons again" 'sleep 3 && layout_has "fullScreen=false firstTab=80 toolbar=-"'
+  check "after full screen ($round): the tabs start after the window buttons again" 'sleep 3 && layout_has "fullScreen=false firstTab=$normal_tab toolbar=-"'
 done
 act test-draft
 sleep 0.3
