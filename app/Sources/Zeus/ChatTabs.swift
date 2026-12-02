@@ -130,6 +130,10 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate {
                                                name: NSApplication.didBecomeActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(selectedTabSeen),
                                                name: NSWindow.didBecomeMainNotification, object: window)
+        NotificationCenter.default.addObserver(self, selector: #selector(selectedTabSeen),
+                                               name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        NotificationCenter.default.addObserver(self, selector: #selector(selectedTabSeen),
+                                               name: NSWindow.didDeminiaturizeNotification, object: window)
         NotificationCenter.default.addObserver(self, selector: #selector(notifySettingsChanged),
                                                name: .zeusNotifySettingsChanged, object: nil)
     }

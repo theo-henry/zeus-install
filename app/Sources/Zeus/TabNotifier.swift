@@ -58,7 +58,7 @@ final class TabNotifier: NSObject, UNUserNotificationCenterDelegate {
     private let pages = NSHashTable<WKWebView>.weakObjects()
     private var playing: NSSound?
     private var lastSound: Date?
-    private var asking = false
+    private var waitingForPermission: [(Bool) -> Void]?
 
     /// Debug builds: with ZEUS_APP_TEST_NOTIFY=trace, the app writes the sounds and the banners to the trace and does not
     /// play or show them; ZEUS_APP_TEST_BANNER_PERMISSION gives the banner permission ("granted", "denied", or
@@ -126,14 +126,20 @@ final class TabNotifier: NSObject, UNUserNotificationCenterDelegate {
             done?(true)
             return
         }
-        guard let center, !asking else { done?(false); return }
-        asking = true
+        guard let center else { done?(false); return }
+        if waitingForPermission != nil {
+            if let done { waitingForPermission?.append(done) }
+            return
+        }
+        waitingForPermission = done.map { [$0] } ?? []
         Trace.log("notify: banner permission asked")
         center.requestAuthorization(options: [.alert]) { [weak self] granted, _ in
             DispatchQueue.main.async {
-                self?.asking = false
-                self?.setPermission(granted ? .granted : .denied)
-                done?(granted)
+                guard let self else { return }
+                let waiting = self.waitingForPermission ?? []
+                self.waitingForPermission = nil
+                self.setPermission(granted ? .granted : .denied)
+                waiting.forEach { $0(granted) }
             }
         }
     }
