@@ -5,6 +5,10 @@
 # $ZEUS_SIM_STATE/eu-quota-denied, or $ZEUS_SIM_STATE/google-access "none" (see stubs/curl), is an account without the
 # Service Usage Consumer role: set-quota-project fails with the words of real gcloud.
 # $ZEUS_SIM_STATE/google-token-expired makes print-access-token fail, as an expired sign-in.
+# $ZEUS_SIM_STATE/google-login-fail makes the next "auth application-default login" fail once, with the words of real
+# gcloud for its content, then the file is gone: "consent" (the Cloud access box was not ticked), "terms" (the account
+# never accepted the Google Cloud terms), "timeout" (the user closed Google's page: it ends in 124 after a pause), or
+# anything else (an unknown error). Each call ends in $ZEUS_SIM_STATE/gcloud.log.
 S="$ZEUS_SIM_STATE"
 ADC="$HOME/.config/gcloud/application_default_credentials.json"
 printf '%s\n' "$*" >>"$S/gcloud.log"
@@ -15,6 +19,24 @@ case "$*" in
     echo "Your browser has been opened to visit:"
     echo "    https://accounts.google.com/o/oauth2/auth?simulated=1"
     sleep 1
+    if [ -f "$S/google-login-fail" ]; then
+      mode="$(cat "$S/google-login-fail")"
+      rm -f "$S/google-login-fail"
+      case "$mode" in
+        consent)
+          echo "ERROR: There was a problem with web authentication. Try running again with --no-browser." >&2
+          echo "ERROR: (gcloud.auth.application-default.login) https://www.googleapis.com/auth/cloud-platform scope is required but not consented. Please run the login command again and consent in the login page." >&2
+          ;;
+        terms)
+          echo "ERROR: (gcloud.auth.application-default.login) HttpError accessing <https://cloudresourcemanager.googleapis.com/v1/projects>: response: <{'status': '403'}>, content <{ \"error\": { \"code\": 403, \"message\": \"Callers must accept Terms of Service\", \"details\": [{\"reason\": \"UREQ_TOS_NOT_ACCEPTED\"}] } }>" >&2
+          ;;
+        timeout)
+          sleep 300
+          ;;
+        *) echo "ERROR: (gcloud.auth.application-default.login) simulated failure" >&2 ;;
+      esac
+      exit 1
+    fi
     if [ -f "$S/eu-sign-in-fails" ]; then echo "ERROR: (gcloud.auth.application-default.login) simulated failure" >&2; exit 1; fi
     mkdir -p "$HOME/.config/gcloud"
     printf '{"type": "authorized_user", "simulated": true}\n' >"$ADC"

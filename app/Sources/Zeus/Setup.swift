@@ -325,17 +325,7 @@ struct SetupView: View {
                 }
             }
         } else if let question = model.question, question.key == SetupSteps.Key.googleSignIn {
-            promptBox {
-                Text("Sign in to Google for EU mode?").fontWeight(.semibold)
-                Text("EU mode runs Claude on Google Cloud in the EU. Sign in with your work email. If you do not use EU mode, skip it.")
-                    .font(.callout).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                HStack {
-                    Spacer()
-                    Button("Skip") { model.answerQuestion(false) }
-                    Button("Sign in to Google") { model.answerQuestion(true) }.keyboardShortcut(.defaultAction)
-                }
-            }
+            googleQuestion(GoogleSignInQuestion(prompt: question.prompt) ?? .wanted)
         } else if let question = model.question {
             promptBox {
                 Text(question.prompt).fontWeight(.semibold)
@@ -374,13 +364,75 @@ struct SetupView: View {
         }
     }
 
+    /// The pop-up of one question of the Google sign-in step (`GoogleSignInQuestion`).
+    @ViewBuilder
+    private func googleQuestion(_ question: GoogleSignInQuestion) -> some View {
+        switch question {
+        case .wanted:
+            promptBox {
+                Text("Sign in to Google for EU mode?").fontWeight(.semibold)
+                note("EU mode runs Claude on Google Cloud in the EU. Sign in with your Apolix email. If you do not use EU mode, skip it.")
+                HStack {
+                    Spacer()
+                    Button("Skip") { model.answerQuestion(false) }
+                    Button("Sign in to Google") { model.answerQuestion(true) }.keyboardShortcut(.defaultAction)
+                }
+            }
+        case .hasCloudAccount:
+            promptBox {
+                Text("Did you already set up Google Cloud with your Apolix email?").fontWeight(.semibold)
+                note("The Google sign-in needs a Google Cloud account on your Apolix email. If you never opened Google Cloud with it, open it first and accept the terms.")
+                HStack {
+                    Spacer()
+                    Button("Not yet, open Google Cloud") { model.answerQuestion(false) }
+                    Button("Yes, sign in") { model.answerQuestion(true) }.keyboardShortcut(.defaultAction)
+                }
+            }
+        case .consoleDone:
+            promptBox {
+                Text("Set up Google Cloud").fontWeight(.semibold)
+                note("Google Cloud is open in your browser. Sign in with your Apolix email and accept the terms. Then click Continue.")
+                HStack {
+                    Button("Open Google Cloud again") { NSWorkspace.shared.open(GoogleSignInQuestion.consoleURL) }
+                    Spacer()
+                    Button("Skip EU mode") { model.answerQuestion(false) }
+                    Button("Continue") { model.answerQuestion(true) }.keyboardShortcut(.defaultAction)
+                }
+            }
+        case .retry:
+            promptBox {
+                Text("The Google sign-in did not complete").fontWeight(.semibold)
+                note("Sign in with your Apolix email, and tick every access box on Google's page. Do not close the page before it says you can.")
+                HStack {
+                    Spacer()
+                    Button("Skip EU mode") { model.answerQuestion(false) }
+                    Button("Try again") { model.answerQuestion(true) }.keyboardShortcut(.defaultAction)
+                }
+            }
+        case .otherAccount:
+            promptBox {
+                Text("This Google account has no access to the EU project").fontWeight(.semibold)
+                note("If it is not your Apolix email, sign in again with that email. If it is, ask the Zeus maintainer for access, then run the setup again.")
+                HStack {
+                    Spacer()
+                    Button("Keep this account") { model.answerQuestion(false) }
+                    Button("Sign in with another account") { model.answerQuestion(true) }.keyboardShortcut(.defaultAction)
+                }
+            }
+        }
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+
     @ViewBuilder
     private var googleSignIn: some View {
         if model.phase == .installing, model.question == nil, model.checklist.state(of: SetupSteps.Key.googleSignIn) == .running,
            let link = model.lastLink {
             promptBox {
                 Text("Google sign-in").fontWeight(.semibold)
-                Text("Sign in to Google in your browser and allow the access. If no browser window opened, open the link.")
+                Text("Sign in to Google in your browser with your Apolix email, and tick every access box. If no browser window opened, open the link.")
                     .font(.callout).foregroundStyle(.secondary)
                 HStack {
                     Button("Open the sign-in page") { NSWorkspace.shared.open(link) }

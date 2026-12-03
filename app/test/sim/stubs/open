@@ -1,0 +1,7 @@
+#!/bin/bash
+# Simulated open: no window opens. The installer opens the Google Cloud console with it; each call is logged in
+# $ZEUS_SIM_STATE/open.log (the test reads it).
+[ -z "${ZEUS_SIM_STATE:-}" ] || printf '%s\n' "$*" >>"$ZEUS_SIM_STATE/open.log"
+# Opening the console lets a simulated account that has not accepted the Google Cloud terms accept them.
+[ "$(cat "$ZEUS_SIM_STATE/google-access" 2>/dev/null)" != no-terms ] || rm -f "$ZEUS_SIM_STATE/google-access"
+exit 0

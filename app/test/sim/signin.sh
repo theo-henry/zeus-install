@@ -30,7 +30,8 @@ signin_terminal() {
 }
 
 signin_scenario() {
-  local adc out
+  local adc out asks_before
+  asks() { grep -c "setup event: ask $SIGNIN " "$TRACE" || true; }
   echo
   echo "Scenario sign-in: skip, a question again after a skip, no access, the setup again after the roles, and an existing sign-in"
   start_app signin
@@ -62,6 +63,12 @@ signin_scenario() {
   setup_round 3
   need "the installer asks again while the user is signed out" 'wait_count "setup event: ask $SIGNIN " 3 120'
   act setup-answer-yes
+  need "the installer asks if Google Cloud is set up with the Apolix email" 'wait_count "setup event: ask $SIGNIN Did you already set up Google Cloud" 1 30'
+  shot signin-3-has-cloud-question
+  act setup-answer-yes
+  need "an account without access is offered a sign-in with another account" 'wait_for "setup event: ask $SIGNIN Sign in with another Google account?" 60'
+  shot signin-3-other-account-question
+  act setup-answer-no
   check "the Google sign-in runs" 'wait_for "setup event: failed $SIGNIN " 30 && [ "$(grep -c "^auth application-default login$" "$STATE/gcloud.log")" = 1 ]'
   check "an account without access gets the message for the two roles, with the account" \
     'grep -q "setup event: failed $SIGNIN Your Google account sim@example.com has no access to the EU project of Zeus. Ask the Zeus maintainer for the Vertex AI User and Service Usage Consumer roles.$" "$TRACE"'
@@ -74,15 +81,45 @@ signin_scenario() {
   rm -f "$STATE/google-access"
   setup_round 4
   check "after the roles, the setup again completes the step without a question or a new sign-in" \
-    'wait_for "setup event: done $SIGNIN Google sign-in (EU mode, sim@example.com)" 120 && setup_ended 4 && [ "$(grep -c "setup event: ask $SIGNIN " "$TRACE")" = 3 ] && [ "$(grep -c "^auth application-default login$" "$STATE/gcloud.log")" = 1 ]'
+    'wait_for "setup event: done $SIGNIN Google sign-in (EU mode, sim@example.com)" 120 && setup_ended 4 && [ "$(asks)" = 5 ] && [ "$(grep -c "^auth application-default login$" "$STATE/gcloud.log")" = 1 ]'
   check "after the roles, the sign-in row shows no old message" '[ "$(grep -c "setup detail $SIGNIN: " "$TRACE")" = 1 ]'
   check "the EU project is then the quota project" 'grep -q "\"quota_project_id\": \"project-4bf0bacd-fec4-406b-a99\"" "$adc"'
   shot signin-4-access
 
-  # An existing sign-in with access: nothing to do and no question.
+  # No Google Cloud account yet: the user answers "Not yet", the console opens, and after the terms the sign-in works.
+  rm -f "$adc"
+  printf 'no-terms\n' >"$STATE/google-access"
   setup_round 5
+  need "the installer asks again while the user is signed out" 'wait_count "setup event: ask $SIGNIN Sign in to Google for EU mode now?" 4 120'
+  act setup-answer-yes
+  need "the installer asks if Google Cloud is set up" 'wait_count "setup event: ask $SIGNIN Did you already set up Google Cloud" 2 30'
+  act setup-answer-no
+  need "the installer asks if the user accepted the terms in the console" 'wait_for "setup event: ask $SIGNIN Did you sign in at console.cloud.google.com" 30'
+  check "the Google Cloud console opens in the browser" 'grep -qx "https://console.cloud.google.com/" "$STATE/open.log"'
+  shot signin-5-console-question
+  act setup-answer-yes
+  check "after the console, the Google sign-in runs and the step is done" \
+    'wait_for "setup event: done $SIGNIN Google sign-in (EU mode, sim@example.com)" 120 && setup_ended 5 && [ "$(grep -c "^auth application-default login$" "$STATE/gcloud.log")" = 2 ]'
+
+  # The user did not tick the Cloud access box: the installer says so and offers the sign-in again.
+  rm -f "$adc"
+  printf 'consent\n' >"$STATE/google-login-fail"
+  setup_round 6
+  need "the installer asks again while the user is signed out" 'wait_count "setup event: ask $SIGNIN Sign in to Google for EU mode now?" 5 120'
+  act setup-answer-yes
+  need "the installer asks if Google Cloud is set up" 'wait_count "setup event: ask $SIGNIN Did you already set up Google Cloud" 3 30'
+  act setup-answer-yes
+  need "the failed sign-in offers a new try" 'wait_for "setup event: ask $SIGNIN Try the Google sign-in again?" 60'
+  shot signin-6-retry-question
+  act setup-answer-yes
+  check "after the new try, the step is done" \
+    'wait_for "setup event: done $SIGNIN Google sign-in (EU mode, sim@example.com)" 120 && setup_ended 6 && [ "$(grep -c "^auth application-default login$" "$STATE/gcloud.log")" = 4 ]'
+
+  # An existing sign-in with access: nothing to do and no question.
+  asks_before="$(asks)"
+  setup_round 7
   check "a Mac that is signed in skips the step without a question" \
-    'wait_for "setup event: skipped $SIGNIN Google sign-in (EU mode, sim@example.com)" 120 && setup_ended 5 && [ "$(grep -c "setup event: ask $SIGNIN " "$TRACE")" = 3 ] && [ "$(grep -c "^auth application-default login$" "$STATE/gcloud.log")" = 1 ]'
+    'wait_for "setup event: skipped $SIGNIN Google sign-in (EU mode, sim@example.com)" 120 && setup_ended 7 && [ "$(asks)" = "$asks_before" ] && [ "$(grep -c "^auth application-default login$" "$STATE/gcloud.log")" = 4 ]'
   # The whole output first, then grep: with pipefail, grep -q can end the pipe before install.sh ends (SIGPIPE).
   out="$(env HOME="$SANDBOX" PATH="$SANDBOX/.local/bin:$SANDBOX/.local/node/bin:$SIM_DIR/stubs:/usr/bin:/bin" ZEUS_SIM_STATE="$STATE" ZEUS_SIM_PAYLOAD="$SIM_DIR/payload" ZEUS_INSTALL_APP=1 bash "$REPO_DIR/install.sh" --check 2>&1 || true)"
   check "install.sh --check finds the sign-in done" 'printf "%s" "$out" | grep -q "@@zeus state $SIGNIN ok"'
