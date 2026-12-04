@@ -1034,7 +1034,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 Trace.log("selected tab: \(host.selectedTab.flatMap { tab in host.tabs.firstIndex { $0 === tab } } ?? -1)")
             // What the chat page of the last tab has of the notification bridge.
             case "test-notify-page":
-                self.chatTabs.last?.webView.evaluateJavaScript("JSON.stringify({notify: window.zeusApp?.notify ?? null, events: window.notifyEvents ?? null})") { result, error in
+                self.chatTabs.last?.webView.evaluateJavaScript("JSON.stringify({notify: window.zeusApp?.notify ?? null, terminal: window.zeusApp?.terminal ?? null, events: window.notifyEvents ?? null})") { result, error in
                     Trace.log("notify page: \(result ?? error?.localizedDescription ?? "empty")")
                 }
             case "test-keyboard":
@@ -1048,6 +1048,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                     "[...document.querySelectorAll('.project-menu [role=\"option\"]')].find((option) => option.querySelector('.menu-item-label')?.textContent.trim() === name)?.click()",
                     arguments: ["name": argument], in: nil, in: .page)
             // The chat page of the first tab posts "chat-focus", as after "Go to the chat" in Zeus Editor.
+            // The chat page of the selected tab posts "show-terminal", as a first-start step that Zeus does not know does.
+            case "test-show-terminal":
+                self.chatTabs.last?.host?.selectedTab?.webView.evaluateJavaScript("window.webkit.messageHandlers.zeusApp.postMessage('show-terminal')")
             case "test-chat-focus":
                 self.chatTabs.first?.webView.evaluateJavaScript("window.webkit.messageHandlers.zeusApp.postMessage('chat-focus')")
             // Speech to text: the chat page of the last tab (or with "editor-", the newest Zeus Editor page) posts a

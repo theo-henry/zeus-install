@@ -581,6 +581,15 @@ check "chat-focus brings the tab of that chat to the front" 'wait_count "chat fo
 check "chat-focus puts the keyboard in the chat page" 'grep "chat focused: " "$TRACE" | tail -1 | grep -q "page-has-keyboard=true"'
 act test-cmd-j
 check "the per-tab terminal opens" 'wait_for "terminal visible: .* true" 10'
+# "show-terminal" from the chat page: a closed terminal opens with the keyboard in it, and a second post keeps it open.
+check "every Zeus page has window.zeusApp.terminal" 'notify_page | grep -q "\"terminal\":{\"version\":1}"'
+act test-cmd-j
+check "Cmd+J hides the terminal before show-terminal" 'wait_for "terminal visible: .* false" 10'
+shown="$(trace_count "terminal shown: ")"
+act test-show-terminal
+check "show-terminal opens a hidden terminal" 'wait_count "terminal shown: " $((shown + 1)) 10 && grep "terminal shown: " "$TRACE" | tail -1 | grep -q "visible=true" && grep "terminal visible: " "$TRACE" | tail -1 | grep -q "true"'
+act test-show-terminal
+check "a second show-terminal keeps the terminal open" 'wait_count "terminal shown: " $((shown + 2)) 10 && grep "terminal shown: " "$TRACE" | tail -1 | grep -q "visible=true" && grep "terminal visible: " "$TRACE" | tail -1 | grep -q "true"'
 act test-terminal-input
 sleep 1
 # The simulated zeus reads its terminal in raw mode, as zeus does: Enter comes in as \r.
