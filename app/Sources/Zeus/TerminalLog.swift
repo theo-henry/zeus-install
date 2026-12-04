@@ -5,6 +5,8 @@ import Foundation
 /// are events from the installer; they are passed to `onEvent` and not shown.
 final class TerminalLog {
     private(set) var lines: [String] = []
+    /// The number of lines that ended since the start, also the lines that `lines` no longer keeps.
+    private(set) var endedLines = 0
     private var current = ""
     private var pending = Data()
     private var escape: EscapeState = .none
@@ -97,6 +99,7 @@ final class TerminalLog {
             return
         }
         lines.append(line)
+        endedLines += 1
         if lines.count > maxLines { lines.removeFirst(lines.count - maxLines) }
     }
 }

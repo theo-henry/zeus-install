@@ -288,6 +288,20 @@ app/test/eu-sign-in/run.sh
 
 It checks which gcloud output of the EU sign-in is a quota project refused for a missing permission (`Sources/Zeus/EUSignInFailure.swift`), and that other errors, a failed login, and a completed sign-in are not.
 
+## Test the Google sign-in flow
+
+```bash
+app/test/signin-flow/run.sh
+```
+
+It runs the Google sign-in step of `install.sh` in a terminal (a pty) with the simulated `gcloud`, `curl`, and `open` of `app/test/sim`, and answers its questions.
+It checks the questions and where each answer leads, for each cause that the installer can meet:
+the user who has set up Google Cloud goes to the sign-in; the user who has not gets the console (`https://console.cloud.google.com/`) in the browser, and the sign-in after a confirmation;
+a scope that was not consented (`scope is required but not consented`), a closed page (no answer in 10 minutes), and an unknown error offer the sign-in again;
+an account that never accepted the Google Cloud terms (`UREQ_TOS_NOT_ACCEPTED`) gets the console; an account without the two roles gets its name in the message and the sign-in with another account.
+The step ends after 3 sign-ins, and a user who skips ends it with EU mode not ready and the setup going on.
+It also checks that each question of `install.sh` has its pop-up in the app (`Sources/Zeus/GoogleSignInQuestion.swift`).
+
 ## Test the app and quit phases
 
 ```bash
@@ -529,6 +543,7 @@ Then a new app run whose first chat page does not say "chat-ready" switches the 
 Last, a tab where Zeus starts, and a tab that resumes its kept chat, are not safe to close: the update waits for them, Cmd+W shows "Zeus is starting" with **Close anyway**, the mode switch asks first, and the quit question lists them.
 
 `--signin` runs the Google sign-in step of the setup (`app/test/sim/signin.sh`) with a simulated `gcloud` and simulated Google answers:
+the pop-ups ask if Google Cloud is set up with the Apolix email (**Not yet, open Google Cloud** opens the console and asks for the terms), offer a new try after a sign-in without the Cloud access box, and offer another account to an account without access;
 **Skip** completes the setup without a sign-in and writes no marker file, and the setup again asks while the user is signed out; an account without the two roles gets the message for the roles with the account, and the setup completes;
 after the roles, the setup again sets the EU quota project without a question or a second sign-in; a Mac that is signed in gets no question;
 in Terminal use, the same results are warnings that do not stop the setup, and without a keyboard an expired sign-in is skipped with a note.

@@ -1,0 +1,8 @@
+#!/bin/bash
+# Simulated open of the Google Cloud console: no window opens, and each call is logged in $ZEUS_SIM_STATE/open.log
+# (the test reads it). Any other open (such as the Zeus app) goes to the real open.
+[ "$*" = "https://console.cloud.google.com/" ] || exec /usr/bin/open "$@"
+[ -z "${ZEUS_SIM_STATE:-}" ] || printf '%s\n' "$*" >>"$ZEUS_SIM_STATE/open.log"
+# Opening the console lets a simulated account that has not accepted the Google Cloud terms accept them.
+[ "$(cat "$ZEUS_SIM_STATE/google-access" 2>/dev/null)" != no-terms ] || rm -f "$ZEUS_SIM_STATE/google-access"
+exit 0

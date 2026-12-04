@@ -44,10 +44,15 @@ case "$url" in
     ;;
   # The Google sign-in step: the account of the token, and the access check of the EU project. The token must come
   # in a file (-H @file, --data @file), never on the command line. $ZEUS_SIM_STATE/google-access: "none" (no role),
-  # "error" (no connection), or no file (both roles).
+  # "no-terms" (the Google Cloud terms are not accepted), "error" (no connection), or no file (both roles).
   https://oauth2.googleapis.com/tokeninfo)
     [ "$data" = "access_token=sim-access-token" ] || { echo '{"error": "invalid_token"}'; exit 22; }
-    echo '{"email": "sim@example.com", "scope": "openid https://www.googleapis.com/auth/cloud-platform"}'
+    # $ZEUS_SIM_STATE/google-scope-missing: a token without the cloud-platform scope.
+    if [ -f "$ZEUS_SIM_STATE/google-scope-missing" ]; then
+      echo '{"email": "sim@example.com", "scope": "openid https://www.googleapis.com/auth/userinfo.email"}'
+    else
+      echo '{"email": "sim@example.com", "scope": "openid https://www.googleapis.com/auth/cloud-platform"}'
+    fi
     ;;
   https://cloudresourcemanager.googleapis.com/v1/projects/*:testIamPermissions)
     access="$(cat "$ZEUS_SIM_STATE/google-access" 2>/dev/null || true)"
@@ -56,6 +61,10 @@ case "$url" in
     if [ "$header" != "Authorization: Bearer sim-access-token" ]; then
       code=401
       echo '{"error": {"code": 401, "status": "UNAUTHENTICATED"}}'
+    elif [ "$access" = no-terms ]; then
+      # An account that never accepted the Google Cloud terms.
+      code=403
+      echo '{"error": {"code": 403, "message": "Callers must accept Terms of Service", "details": [{"reason": "UREQ_TOS_NOT_ACCEPTED"}]}}'
     elif [ "$access" = none ]; then
       echo '{}'
     else

@@ -295,6 +295,9 @@ check "step 15 (eu-plugins): without an open EU vault, the EU plugins wait, and 
 check "step 16 (google-sign-in): the installer asks for the Google sign-in of EU mode" 'wait_for "setup event: ask google-sign-in " 20'
 shot 5-google-question
 act setup-answer-yes
+check "step 16 (google-sign-in): the installer asks if Google Cloud is set up with the Apolix email" 'wait_for "setup event: ask google-sign-in Did you already set up Google Cloud" 20'
+shot 5-google-cloud-question
+act setup-answer-yes
 check "step 16 (google-sign-in): the Google sign-in runs, then the EU project becomes the quota project" \
   'wait_for "setup event: done google-sign-in Google sign-in (EU mode, sim@example.com)" 30 && grep -q "^auth application-default login$" "$STATE/gcloud.log" && grep -q "\"quota_project_id\": \"project-4bf0bacd-fec4-406b-a99\"" "$SANDBOX/.config/gcloud/application_default_credentials.json"'
 check "the access check gets the token in files, never on the command line" 'grep -q ":testIamPermissions" "$STATE/curl.log" && ! grep -q "sim-access-token" "$STATE/curl.log"'

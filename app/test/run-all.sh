@@ -49,6 +49,7 @@ run_test() {
 SUITES=(
   "pty|300|pty"
   "eu sign-in|120|eu-sign-in"
+  "google sign-in flow|240|signin-flow"
   "gcloud python|120|gcloud-python"
   "update handoff|120|update-handoff"
   "tab lifecycle|120|tab-lifecycle"

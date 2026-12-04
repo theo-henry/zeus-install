@@ -1233,12 +1233,13 @@ adc_token() {
 # Checks the access of the signed-in Google account to the EU project, without a model call and without cost:
 # testIamPermissions of Cloud Resource Manager answers which of the permissions the account has on the project.
 # The token goes to curl in files, never on a command line. Sets EU_ACCOUNT (the Google account, or empty) and
-# EU_ACCESS: ok, none (a role is missing), signed-out (no sign-in, or it expired), no-gcloud (gcloud does not run, so the
+# EU_ACCESS: ok, none (a role is missing), no-terms (the account never accepted the Google Cloud terms), no-scope (the
+# sign-in has no cloud-platform scope), signed-out (no sign-in, or it expired), no-gcloud (gcloud does not run, so the
 # sign-in can not be read; GCLOUD_ERROR says why), or error (no answer).
 EU_ACCESS=""
 EU_ACCOUNT=""
 eu_access_check() {
-  local token dir="$WORK_DIR/google-access" answer log="$LOG_DIR/google-sign-in.log"
+  local token tokeninfo dir="$WORK_DIR/google-access" answer log="$LOG_DIR/google-sign-in.log"
   EU_ACCESS=error
   EU_ACCOUNT=""
   if ! gcloud_runs "$EU_GCLOUD"; then
@@ -1252,8 +1253,17 @@ eu_access_check() {
   rm -rf "$dir"
   (umask 077 && mkdir -p "$dir" && printf 'Authorization: Bearer %s\n' "$token" >"$dir/header" &&
     printf 'access_token=%s' "$token" >"$dir/tokeninfo") || return 0
-  EU_ACCOUNT="$(curl -fsS -m 20 --data @"$dir/tokeninfo" https://oauth2.googleapis.com/tokeninfo 2>>"$log" |
+  # The account and the scopes of the token. A token without the cloud-platform scope is a sign-in where the user did not
+  # tick the Cloud access box.
+  tokeninfo="$(curl -fsS -m 20 --data @"$dir/tokeninfo" https://oauth2.googleapis.com/tokeninfo 2>>"$log" || true)"
+  EU_ACCOUNT="$(printf '%s' "$tokeninfo" |
     python3 -c 'import json, sys; v = json.load(sys.stdin).get("email"); print(v if isinstance(v, str) else "")' 2>/dev/null || true)"
+  if [ -n "$EU_ACCOUNT" ] &&
+    ! printf '%s' "$tokeninfo" | python3 -c 'import json, sys; sys.exit(0 if "cloud-platform" in (json.load(sys.stdin).get("scope") or "") else 1)' 2>/dev/null; then
+    rm -rf "$dir"
+    EU_ACCESS=no-scope
+    return 0
+  fi
   answer="$(curl -sS -m 20 -w '\n%{http_code}' -X POST -H @"$dir/header" -H 'Content-Type: application/json' \
     --data "{\"permissions\": $EU_PERMISSIONS}" \
     "https://cloudresourcemanager.googleapis.com/v1/projects/$EU_VERTEX_PROJECT:testIamPermissions" 2>>"$log")" || answer=""
@@ -1264,7 +1274,9 @@ body, _, status = sys.stdin.read().rpartition("\n")
 if status == "401":
     print("signed-out")
 elif status == "403":
-    print("none")
+    # A Google account that never accepted the Google Cloud terms (it never opened the console) gets this answer.
+    low = body.lower()
+    print("no-terms" if "ureq_tos_not_accepted" in low or "terms of service" in low or "accept the terms" in low else "none")
 elif status == "200":
     try:
         granted = json.loads(body or "{}").get("permissions") or []
@@ -1275,6 +1287,29 @@ elif status == "200":
 else:
     print("error")
 ' "$EU_PERMISSIONS" 2>/dev/null || echo error)"
+}
+
+# The page where a new Google Cloud account starts: a work email that never opened it has not accepted the terms.
+GOOGLE_CONSOLE_URL="https://console.cloud.google.com/"
+# The most Google sign-in tries of one run. After this, the step ends and EU mode stays not ready; the setup goes on.
+EU_LOGIN_TRIES=3
+# The seconds that one Google sign-in can take before it stops (the user closed Google's page, or did not finish).
+EU_LOGIN_TIMEOUT=600
+
+# The questions of the sign-in step. The Zeus app shows a pop-up for each of them (GoogleSignInQuestion.swift reads the
+# text): keep the two in step. app/test/signin-flow checks it.
+EU_Q_WANTED="Sign in to Google for EU mode now? (y/n)"
+EU_Q_HAS_CLOUD="Did you already set up Google Cloud with your Apolix email? (y/n)"
+EU_Q_CONSOLE_DONE="Did you sign in at console.cloud.google.com and accept the terms? (y/n)"
+EU_Q_RETRY="Try the Google sign-in again? (y/n)"
+EU_Q_OTHER_ACCOUNT="Sign in with another Google account? (y/n)"
+
+# Returns success when the answer is yes.
+answer_is_yes() {
+  case "$1" in
+    y | Y | yes | YES | Yes) return 0 ;;
+  esac
+  return 1
 }
 
 # Returns success when the user wants the Google sign-in now. The installer asks on each setup run while the user is
@@ -1288,11 +1323,8 @@ eu_sign_in_wanted() {
   exec 3<&-
   info "EU mode runs Claude on Google Cloud in the EU. It needs a Google sign-in with your work email."
   info "If you do not use EU mode, answer n."
-  answer="$(ask "Sign in to Google for EU mode now? (y/n)")"
-  case "$answer" in
-    y | Y | yes | YES | Yes) return 0 ;;
-  esac
-  return 1
+  answer="$(ask "$EU_Q_WANTED")"
+  answer_is_yes "$answer"
 }
 
 # The Google account has no access to the EU project: the words of the EU start check (VertexError in the app,
@@ -1303,32 +1335,169 @@ eu_no_access() {
     "To use another Google account, run: gcloud auth application-default login"
 }
 
+# Opens the Google Cloud console in the browser and asks whether the user signed in there with the work email and
+# accepted the terms. Returns success when the user did. A Google account that never opened the console has not
+# accepted the Google Cloud terms, and its sign-in for EU mode then fails.
+eu_console_setup() {
+  local answer
+  info "Open Google Cloud: $GOOGLE_CONSOLE_URL"
+  info "Sign in there with your Apolix email, and accept the terms if Google asks."
+  if command -v open >/dev/null 2>&1; then open "$GOOGLE_CONSOLE_URL" >/dev/null 2>&1 || true; fi
+  [ -n "$APP_MODE" ] || info "Answer n to skip EU mode for now."
+  answer="$(ask "$EU_Q_CONSOLE_DONE")"
+  answer_is_yes "$answer"
+}
+
+# Runs `gcloud auth application-default login` and keeps its output in a file. Sets EU_LOGIN_STATUS (the exit status of
+# gcloud) and EU_LOGIN_OUTPUT (the file). The output also goes to the terminal as before, so that the app finds the link.
+EU_LOGIN_STATUS=0
+EU_LOGIN_OUTPUT=""
+eu_google_login() {
+  local status_file="$WORK_DIR/google-login.status"
+  EU_LOGIN_OUTPUT="$WORK_DIR/google-login.out"
+  : >"$EU_LOGIN_OUTPUT"
+  rm -f "$status_file"
+  {
+    local code=0
+    run_with_timeout "$EU_LOGIN_TIMEOUT" with_tty env -u CLOUDSDK_CORE_DISABLE_PROMPTS -u GOOGLE_APPLICATION_CREDENTIALS \
+      "$EU_GCLOUD" auth application-default login || code=$?
+    echo "$code" >"$status_file"
+  } 2>&1 | tee "$EU_LOGIN_OUTPUT"
+  EU_LOGIN_STATUS="$(cat "$status_file" 2>/dev/null || echo 1)"
+  cat "$EU_LOGIN_OUTPUT" >>"$LOG_DIR/google-sign-in.log" 2>/dev/null || true
+}
+
+# Prints the cause of a failed sign-in, from the exit status and the output of gcloud:
+#   timeout   no answer in 10 minutes: the user closed Google's page, or did not finish
+#   consent   "scope is required but not consented" (the Cloud access box was not ticked), or access_denied (the user
+#             clicked Cancel or Deny on Google's page)
+#   terms     the account never accepted the Google Cloud terms (UREQ_TOS_NOT_ACCEPTED, "Terms of Service")
+#   unknown   any other error
+eu_login_failure_cause() {
+  if [ "$EU_LOGIN_STATUS" -eq 124 ]; then
+    echo timeout
+  elif grep -qiE 'UREQ_TOS_NOT_ACCEPTED|terms of service|accept the terms' "$EU_LOGIN_OUTPUT" 2>/dev/null; then
+    echo terms
+  elif grep -qiE 'not consented|access_denied|access denied' "$EU_LOGIN_OUTPUT" 2>/dev/null; then
+    echo consent
+  else
+    echo unknown
+  fi
+}
+
+# Gives up the sign-in: the step fails with the words of the failure, and EU mode stays not ready. The setup goes on.
+eu_login_give_up() {
+  fail "The Google sign-in did not complete." "$@" \
+    "To try again, run the setup again, or sign in in the Zeus app."
+}
+
+# The sign-in of EU mode, from the first question to a result. Returns 0 when the user is signed in and EU_ACCESS says
+# what the account can do (ok, none, or error). Returns 2 when the user skipped. A failed sign-in has one message for its
+# cause and one more try, up to EU_LOGIN_TRIES logins.
+#   no Google Cloud account yet, or the terms never accepted  -> the console in the browser, then the sign-in again
+#   scope not consented, page closed, or any other failure     -> the sign-in again
+#   a Google account without the two roles (also the wrong one) -> the sign-in with another account, or the message
+eu_sign_in_flow() {
+  local next=login answer logins=0 cause=""
+  if [ "$EU_ACCESS" = no-terms ]; then
+    info "Your Google account${EU_ACCOUNT:+ $EU_ACCOUNT} has not accepted the Google Cloud terms yet."
+    next=console
+  else
+    answer="$(ask "$EU_Q_HAS_CLOUD")"
+    if answer_is_yes "$answer"; then
+      info "Sign in with your Apolix email, and tick every access box on Google's page."
+    else
+      next=console
+    fi
+  fi
+  while :; do
+    if [ "$next" = console ]; then
+      eu_console_setup || return 2
+      eu_access_check
+      next=login
+      case "$EU_ACCESS" in ok | none | error) return 0 ;; esac
+    fi
+    if [ "$next" = login ]; then
+      if [ "$logins" -ge "$EU_LOGIN_TRIES" ]; then
+        eu_login_give_up "Zeus tried the sign-in $EU_LOGIN_TRIES times."
+      fi
+      logins=$((logins + 1))
+      info "Your browser opens. Sign in to Google with your Apolix email, then tick every access box."
+      eu_google_login
+      cause=""
+      if [ "$EU_LOGIN_STATUS" -ne 0 ]; then
+        cause="$(eu_login_failure_cause)"
+        EU_ACCESS=signed-out
+      else
+        eu_access_check
+      fi
+    fi
+    case "$EU_ACCESS" in
+      ok | error) return 0 ;;
+      none)
+        info "Signed in as ${EU_ACCOUNT:-your Google account}, but this account has no access to the EU project."
+        info "If this is not your Apolix email, sign in again with that email."
+        info "If it is, the Zeus maintainer must give your account the Vertex AI User and Service Usage Consumer roles."
+        [ "$logins" -lt "$EU_LOGIN_TRIES" ] || return 0
+        answer="$(ask "$EU_Q_OTHER_ACCOUNT")"
+        answer_is_yes "$answer" || return 0
+        next=login
+        ;;
+      no-terms)
+        info "Google says that ${EU_ACCOUNT:-this account} has not accepted the Google Cloud terms yet."
+        next=console
+        ;;
+      *)
+        # signed-out or no-scope: the sign-in did not complete.
+        case "$cause" in
+          terms) info "Google says that this account has not accepted the Google Cloud terms yet." ;;
+          timeout) info "Google's page did not finish in 10 minutes. Did you close it?" ;;
+          consent) info "Google's page did not get every access box ticked, so the sign-in is not complete." ;;
+          *) [ "$EU_ACCESS" != no-scope ] ||
+            info "The sign-in has no Cloud access. Tick every access box on Google's page." ;;
+        esac
+        [ "$logins" -lt "$EU_LOGIN_TRIES" ] || eu_login_give_up "Zeus tried the sign-in $EU_LOGIN_TRIES times."
+        if [ "$cause" = terms ]; then
+          next=console
+          continue
+        fi
+        [ -n "$APP_MODE" ] || info "Answer n to skip EU mode for now. The setup goes on."
+        answer="$(ask "$EU_Q_RETRY")"
+        answer_is_yes "$answer" || return 2
+        next=login
+        ;;
+    esac
+  done
+}
+
 # Step google-sign-in - The Google sign-in of EU mode: `gcloud auth application-default login` (the browser opens), the access
 # check, and the EU project as the quota project, as the sign-in button of the Zeus app does. A Mac that is already signed
-# in gets no question. Without access, the step gives the message for the roles; the setup goes on.
+# in gets no question. A Mac that is signed out is asked whether Google Cloud is set up with the Apolix email: if not, the
+# Google Cloud console opens first. Without access, the step gives the message for the roles; the setup goes on.
 sign_in_google() {
   EU_GCLOUD="$(find_gcloud)" ||
     fail "The Google Cloud CLI is not installed, so the Google sign-in of EU mode cannot run."
-  local signed_in="" status=0
+  local signed_in="" flow=0
   # A gcloud that does not run can not sign in: the step says why, and asks nothing.
   gcloud_must_run "$EU_GCLOUD"
   eu_access_check
   [ "$EU_ACCESS" != no-gcloud ] || gcloud_must_run "$EU_GCLOUD"
-  if [ "$EU_ACCESS" = signed-out ]; then
-    if ! eu_sign_in_wanted; then
-      info "Skipped. To use EU mode later, sign in to Google in the Zeus app."
-      record "skipped" "Google sign-in (EU mode, skipped)"
-      return 0
-    fi
-    info "Your browser opens. Sign in to Google with your work email, then allow the access."
-    run_with_timeout 600 with_tty env -u CLOUDSDK_CORE_DISABLE_PROMPTS -u GOOGLE_APPLICATION_CREDENTIALS \
-      "$EU_GCLOUD" auth application-default login || status=$?
-    if [ "$status" -eq 124 ]; then fail "The Google sign-in did not complete in 10 minutes."; fi
-    [ "$status" -eq 0 ] || fail "The Google sign-in did not complete."
-    signed_in=1
-    eu_access_check
-    [ "$EU_ACCESS" != signed-out ] || fail "The Google sign-in did not complete."
-  fi
+  case "$EU_ACCESS" in
+    signed-out | no-scope | no-terms)
+      if ! eu_sign_in_wanted; then
+        info "Skipped. To use EU mode later, sign in to Google in the Zeus app."
+        record "skipped" "Google sign-in (EU mode, skipped)"
+        return 0
+      fi
+      eu_sign_in_flow || flow=$?
+      if [ "$flow" -eq 2 ]; then
+        info "Skipped. To use EU mode later, sign in to Google in the Zeus app."
+        record "skipped" "Google sign-in (EU mode, skipped)"
+        return 0
+      fi
+      signed_in=1
+      ;;
+  esac
   case "$EU_ACCESS" in
     none) eu_no_access ;;
     error)
