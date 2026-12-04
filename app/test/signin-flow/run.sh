@@ -82,11 +82,11 @@ check "the step says the access boxes were not all ticked" 'has "did not get eve
 check "the step asks to try again, and is then done" 'has "$Q_RETRY" && has "done      Google sign-in (EU mode, sim@example.com)"'
 check "the Terminal text says that n skips EU mode" 'has "Answer n to skip EU mode for now. The setup goes on."'
 
-echo "Case (b): the user does not try again: the step fails, EU mode is not ready, the setup goes on"
+echo "Case (b): the user does not try again: EU mode is skipped, the setup goes on"
 run_case consent-no "y,y,n" google-login-fail consent
 check "one sign-in only" '[ "$(logins)" = 1 ]'
-check "the warning says the sign-in did not complete" 'has "Warning:" && has "The Google sign-in did not complete." && has "EU mode is not ready on this Mac"'
-check "the setup goes on" 'has "after-eu" && has "warning   Google sign-in of EU mode (not set up; EU mode only)" && ! has "Stopped:"'
+check "the step is skipped, without a failure warning" 'has "skipped   Google sign-in (EU mode, skipped)" && ! has "Warning:" && ! has "warning   Google sign-in"'
+check "the setup goes on" 'has "after-eu" && ! has "Stopped:"'
 
 echo "Case (b): a sign-in without the cloud-platform scope is not accepted"
 run_case scope "y,y,y" google-scope-missing 1

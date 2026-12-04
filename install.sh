@@ -1463,8 +1463,7 @@ eu_sign_in_flow() {
         fi
         [ -n "$APP_MODE" ] || info "Answer n to skip EU mode for now. The setup goes on."
         answer="$(ask "$EU_Q_RETRY")"
-        answer_is_yes "$answer" ||
-          eu_login_give_up "The sign-in needs every access box on Google's page ticked, with your Apolix email."
+        answer_is_yes "$answer" || return 2
         next=login
         ;;
     esac
