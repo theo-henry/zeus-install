@@ -495,7 +495,7 @@ It presses the app's buttons through the debug test actions and checks the trace
 
 1. A new Mac: the check finds 14 steps to do; all 16 steps run (with the three EU steps: the Google Cloud CLI; the EU plugins, which with isolation wait without an open EU vault and write nothing in `~/.zeus/eu`, and with `ZEUS_INSTALL_TEST_EU_VAULT_OPEN` install, trust `~/Code/zeus`, and change no shell profile; and the Google sign-in with the EU quota project), with the Anaconda license, the GitHub
    one-time code, the Claude login, and the Google sign-in question answered in the app; the access check gets the token in files, never on a command line; Start Zeus opens the chat page from `~/Code/zeus`
-   with `--no-open` and the globe hand-over; a close with unsent text waits and can be cancelled; closing the window stops `zeus` with SIGTERM;
+   with `--no-open` and the globe hand-over; a tab with unsent text and no task closes at once, stops `zeus` with SIGTERM, and stops its Claude Code;
    Cmd+T tabs start separate sessions and come in without the hand-over; a tab takes the name of the project picked in its chat,
    keeps a name given with Rename, and gets the project name again after an empty name;
    a done turn, a question, a permission prompt, and a wireframe reply mark a tab that is not selected (the dot, the pulsing dot, and the ring of a turn that ends with a background shell, which fills into the dot when the shell ends),
@@ -568,6 +568,8 @@ in Terminal use, the same results are warnings that do not stop the setup, and w
 
 `--quit` runs the quit scenario (`app/test/sim/quit.sh`): a quit asks about a running turn; the tab's session ends while the question shows,
 so the tab and its window close; the quit ends with that window (AppKit does not call the completion of a sheet whose window closes), and a later quit of a new chat quits the app.
+Then the red close button of a window with two tabs, one with a running turn, asks to quit for that tab only, and **Cancel** keeps the app and every session;
+after the turn, with unsent text only, the red close button quits the app at once without a question, and no `zeus` session or Claude Code is left.
 
 `--vault` runs the EU vault and Standard read block scenario (`app/test/sim/vault.sh`) with a real encrypted disk image in the temporary home folder,
 a keychain file of the test (`ZEUS_APP_TEST_KEYCHAIN`) instead of the login keychain, and test answers instead of Touch ID (`ZEUS_APP_TEST_VAULT_AUTH`), so no macOS window opens:
