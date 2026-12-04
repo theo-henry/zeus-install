@@ -38,6 +38,8 @@ final class SetupModel: ObservableObject {
     private var process: PTYProcess?
     private var log = TerminalLog()
     private var lastOutput = Date()
+    /// The first line (a count of `log.endedLines`) where `lastLink` can come from.
+    private var linkStart = 0
     private var idleTimer: Timer?
 
     var question: SetupSteps.Question? { checklist.question }
@@ -65,8 +67,9 @@ final class SetupModel: ObservableObject {
         guard process == nil else { return }
         phase = .installing
         githubCode = nil
-        lastLink = nil
+        forgetLink()
         log = TerminalLog()
+        linkStart = 0
         run(.install, arguments: [])
     }
 
@@ -98,7 +101,8 @@ final class SetupModel: ObservableObject {
         waitingForInput = false
         logText = log.lines.suffix(400).joined(separator: "\n") + (log.currentLine.isEmpty ? "" : "\n" + log.currentLine)
         // gh prints: "! First copy your one-time code: ABCD-1234"
-        for line in log.lines.suffix(20) + [log.currentLine] {
+        let recent = log.lines.suffix(min(20, max(0, log.endedLines - linkStart)))
+        for line in recent + [log.currentLine] {
             if let range = line.range(of: "one-time code: ") {
                 githubCode = String(line[range.upperBound...]).trimmingCharacters(in: .whitespaces)
             }
@@ -129,7 +133,7 @@ final class SetupModel: ObservableObject {
             return
         }
         // A link of an earlier step (such as the Claude login) is not the link of this step.
-        if case .running = event { lastLink = nil }
+        if case .running = event { forgetLink() }
     }
 
     private func ended(code: Int32, check: Bool) {
@@ -188,8 +192,15 @@ final class SetupModel: ObservableObject {
     }
 
     func answerQuestion(_ yes: Bool) {
+        forgetLink()
         send(yes ? "y" : "n")
         checklist.answered()
+    }
+
+    /// A link printed before this point (a link of an earlier step, or before an answer) is not the current link.
+    private func forgetLink() {
+        lastLink = nil
+        linkStart = log.endedLines
     }
 
     func stop() {
