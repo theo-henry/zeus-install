@@ -1293,6 +1293,8 @@ else:
 GOOGLE_CONSOLE_URL="https://console.cloud.google.com/"
 # The most Google sign-in tries of one run. After this, the step ends and EU mode stays not ready; the setup goes on.
 EU_LOGIN_TRIES=3
+# The seconds that one Google sign-in can take before it stops (the user closed Google's page, or did not finish).
+EU_LOGIN_TIMEOUT=600
 
 # The questions of the sign-in step. The Zeus app shows a pop-up for each of them (GoogleSignInQuestion.swift reads the
 # text): keep the two in step. app/test/signin-flow checks it.
@@ -1341,6 +1343,7 @@ eu_console_setup() {
   info "Open Google Cloud: $GOOGLE_CONSOLE_URL"
   info "Sign in there with your Apolix email, and accept the terms if Google asks."
   if command -v open >/dev/null 2>&1; then open "$GOOGLE_CONSOLE_URL" >/dev/null 2>&1 || true; fi
+  [ -n "$APP_MODE" ] || info "Answer n to skip EU mode for now."
   answer="$(ask "$EU_Q_CONSOLE_DONE")"
   answer_is_yes "$answer"
 }
@@ -1356,7 +1359,7 @@ eu_google_login() {
   rm -f "$status_file"
   {
     local code=0
-    run_with_timeout 600 with_tty env -u CLOUDSDK_CORE_DISABLE_PROMPTS -u GOOGLE_APPLICATION_CREDENTIALS \
+    run_with_timeout "$EU_LOGIN_TIMEOUT" with_tty env -u CLOUDSDK_CORE_DISABLE_PROMPTS -u GOOGLE_APPLICATION_CREDENTIALS \
       "$EU_GCLOUD" auth application-default login || code=$?
     echo "$code" >"$status_file"
   } 2>&1 | tee "$EU_LOGIN_OUTPUT"
@@ -1447,16 +1450,18 @@ eu_sign_in_flow() {
       *)
         # signed-out or no-scope: the sign-in did not complete.
         case "$cause" in
-          terms)
-            info "Google says that this account has not accepted the Google Cloud terms yet."
-            next=console
-            continue
-            ;;
+          terms) info "Google says that this account has not accepted the Google Cloud terms yet." ;;
           timeout) info "Google's page did not finish in 10 minutes. Did you close it?" ;;
           consent) info "Google's page did not get every access box ticked, so the sign-in is not complete." ;;
           *) [ "$EU_ACCESS" != no-scope ] ||
             info "The sign-in has no Cloud access. Tick every access box on Google's page." ;;
         esac
+        [ "$logins" -lt "$EU_LOGIN_TRIES" ] || eu_login_give_up "Zeus tried the sign-in $EU_LOGIN_TRIES times."
+        if [ "$cause" = terms ]; then
+          next=console
+          continue
+        fi
+        [ -n "$APP_MODE" ] || info "Answer n to skip EU mode for now. The setup goes on."
         answer="$(ask "$EU_Q_RETRY")"
         answer_is_yes "$answer" ||
           eu_login_give_up "The sign-in needs every access box on Google's page ticked, with your Apolix email."
