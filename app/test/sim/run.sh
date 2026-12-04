@@ -45,6 +45,8 @@ export ZEUS_APP_TEST_BACKGROUND=1
 export ZEUS_APP_NO_MODEL_DOWNLOAD=1
 # The app copies write their notification sounds and banners to the trace, and do not play or show them (debug builds).
 export ZEUS_APP_TEST_NOTIFY=trace
+# The app copies write the launchctl calls of the automations LaunchAgent to the trace, and do not run them (debug builds).
+export ZEUS_APP_TEST_LAUNCHCTL=trace
 mkdir -p "$BIN"
 [ -n "$SHOTS" ] && mkdir -p "$SHOTS"
 
@@ -556,6 +558,7 @@ activity_event '{"type":"question","data":{"id":"off","kind":"question"}}'
 check "with the notifications off, nothing shows" 'sleep 1 && marked_tabs_are "[]" && [ "$(trace_count "notify: alert")" = $((alerts + 1)) ]'
 act 'test-post:{"type":"notify-settings-set","enabled":true,"sound":true,"banners":true,"when":"unseen","soundId":"zeus-chime","volume":50}'
 select_tab 1
+
 
 # Tab names: the project of the chat, until the user renames the tab. The app does not keep them.
 check "a new tab without a project is named Project" 'grep "tab selected: " "$TRACE" | tail -1 | grep -q " Project$"'
@@ -1180,6 +1183,55 @@ wait_count "hand-over: " $((hand_overs + 1)) 30 >/dev/null
 act test-settings
 check "Settings… opens the settings of a loaded chat page at once" 'wait_count "settings opened" 2 10 && shortcuts_page_has "\"settings\":2"'
 shot 13-shortcuts
+stop_app
+
+echo
+echo "Scenario 4b: automations (docs/automations.md) in the app"
+launch_app automations
+check "the app opens a chat" 'wait_for "page loaded: http://127.0.0.1" 30 && sleep 1'
+# The page bridge, Run now, the run events, the banner, "Continue in a new chat",
+# and the banner click. The fake `zeus run` (payload/zeus.mjs) writes a result that needs attention.
+check "every Zeus page has window.zeusApp.automations" 'notify_page | grep -q "\"automations\":{\"version\":1}"'
+AUTOMATION_RUNS="$SANDBOX/Library/Application Support/Zeus/automation-runs/a-5170abcd"
+# automation_event <field=value>...: the chat page of the last tab got an automation event with these fields.
+automation_event() {
+  notify_page | python3 -c '
+import json, sys
+page = json.load(sys.stdin)
+wanted = dict(arg.split("=", 1) for arg in sys.argv[1:])
+sys.exit(0 if any(all(str(e.get(k)) == v for k, v in wanted.items()) for e in page.get("automationEvents") or []) else 1)' "$@"
+}
+write_automation() { # enabled
+  cat >"$SANDBOX/Library/Application Support/Zeus/automations.json" <<JSON
+{"version":1,"automations":[{"id":"a-5170abcd","name":"Sim job health","type":"job-health","project":"demo-o2c","mode":"standard",
+ "enabled":$1,"revision":1,"createdAt":"2026-12-01T09:00:00+01:00","notify":"always","settings":{},
+ "schedule":{"kind":"interval","hours":24}}]}
+JSON
+}
+write_automation true
+act 'test-post:{"type":"automations-changed"}'
+check "a turned-on rule installs the LaunchAgent" 'wait_for "launchctl bootstrap gui/" 10'
+act 'test-post:{"type":"automation-run-now","automation":"a-5170abcd"}'
+check "Run now runs zeus run for the rule in the workspace" \
+  'wait_for "automations: run r-.* of a-5170abcd (manual, missed 0)" 15 && wait_for "automations: run r-.* done exit=0" 30 && grep -q "\"run\",\"--automation\",\"a-5170abcd\"" "$STATE/automation-runs"'
+check "the run needs attention: a banner with its summary" 'wait_for "notify: automation banner Sim job health | 2 data jobs failed" 5'
+check "the pages get the run-started and run-ended events" \
+  'sleep 1 && automation_event type=automation-run-started automation=a-5170abcd && automation_event type=automation-run-ended state=done'
+automation_run="$(ls "$AUTOMATION_RUNS" | grep '^r-' | sort | tail -1)"
+act "test-post:{\"type\":\"automation-open-chat\",\"automation\":\"a-5170abcd\",\"run\":\"$automation_run\"}"
+check "Continue in a new chat starts zeus in the project of the rule" \
+  'wait_for "automations: chat .* started in demo-o2c (standard)" 10 && tail -1 "$STATE/zeus-starts" | grep -q "\"--project\",\"demo-o2c\""'
+check "the new chat has the result in its message box, not sent" 'wait_for "restore: .* message box text back=true" 20'
+act test-keyboard
+check "the message box names the automation and holds the result" \
+  'wait_for "test keyboard: " 5 && grep "test keyboard: " "$TRACE" | tail -1 | grep -q "Sim job health.*run of .*Two data jobs failed"'
+shot 8a-automation-chat
+act "test-automation-banner-click:a-5170abcd/$automation_run"
+check "a banner click asks the front chat to show that run" \
+  'wait_for "automations: show run $automation_run" 5 && wait_for "show run sent=true" 20 && automation_event type=automation-show automation=a-5170abcd run="$automation_run"'
+write_automation false
+act 'test-post:{"type":"automations-changed"}'
+check "no rule on: the LaunchAgent is removed" 'wait_for "launchctl bootout gui/" 10'
 stop_app
 
 echo

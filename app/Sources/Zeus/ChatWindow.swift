@@ -118,6 +118,7 @@ final class ChatTab: NSObject {
             if self.host?.selectedTab === self { WebViewHandler.matchTitleBar(of: webView.window, to: webView) }
             guard let url = webView.url, self.apply(.pageLoaded(url)) else { return }
             self.restoreDraft()
+            self.sendPendingAutomationShow()
             if self.lifecycle.takeSettingsWish() { self.openSettings() }
             // After the first chat, the page comes in as soon as it is loaded.
             guard !Self.greeted else { self.handOver(); return }
@@ -512,6 +513,32 @@ final class ChatTab: NSObject {
                 }
                 if self.apply(.resumed) { self.loadChatPage(url) }
             }
+        }
+    }
+
+    /// A run that the results page of Zeus Editor must show (a banner click), until the chat page has loaded.
+    private var pendingAutomationShow: [String: Any]?
+
+    /// Asks the chat page to open the results page at an automation run (`automation-show`, docs/automations.md).
+    func showAutomationRun(automation: String, run: String) {
+        pendingAutomationShow = ["type": "automation-show", "automation": automation, "run": run]
+        if lifecycle.page != nil { sendPendingAutomationShow() }
+    }
+
+    /// The page defines `window.zeusAutomations` when its script has run: it waits for it up to 15 s.
+    private func sendPendingAutomationShow() {
+        guard let event = pendingAutomationShow else { return }
+        pendingAutomationShow = nil
+        let script = """
+            for (let i = 0; i < 150; i++) {
+              if (window.zeusAutomations?.onEvent) { window.zeusAutomations.onEvent(event); return true; }
+              await new Promise((resolve) => setTimeout(resolve, 100));
+            }
+            return false;
+            """
+        let pid = session.pid
+        webView.callAsyncJavaScript(script, arguments: ["event": event], in: nil, in: .page) { result in
+            Trace.log("automations: \(pid) show run sent=\((try? result.get()) as? Bool ?? false)")
         }
     }
 

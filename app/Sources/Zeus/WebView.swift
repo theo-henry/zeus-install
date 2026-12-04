@@ -40,12 +40,13 @@ final class WebViewHandler: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
     /// `window.zeusApp.shortcuts` (the app action ids of the settings, see `ShortcutSettings`),
     /// `window.zeusApp.update` (the app update of the settings, see `AppUpdate`),
     /// `window.zeusApp.notify` (the notification settings, see `TabNotifier`), and
-    /// `window.zeusApp.terminal = {version: 1}` (the page can post "show-terminal" to open the terminal of its tab).
+    /// `window.zeusApp.terminal = {version: 1}` (the page can post "show-terminal" to open the terminal of its tab), and
+    /// `window.zeusApp.automations = {version: 1}` (Settings > Automations, see `AutomationCenter` and docs/automations.md).
     /// A page that replaces `window.zeusApp` (for its close check) keeps them: the property gives back
     /// the page's object with them added.
     static let pageBridgeScript: WKUserScript = {
         let info: [String: Any] = ["speech": SpeechService.pageInfo, "shortcuts": ShortcutSettings.pageInfo, "update": AppUpdate.pageInfo,
-                                   "notify": TabNotifier.pageInfo, "terminal": ["version": 1]]
+                                   "notify": TabNotifier.pageInfo, "terminal": ["version": 1], "automations": ["version": 1]]
         let json = String(decoding: (try? JSONSerialization.data(withJSONObject: info, options: [.sortedKeys])) ?? Data("{}".utf8),
                           as: UTF8.self)
         return WKUserScript(source: """
@@ -280,6 +281,8 @@ private final class ScriptBridge: NSObject, WKScriptMessageHandler {
         if AppUpdate.shared.handle(message.body, from: message.webView) { return }
         // The notification settings: the answer goes to the page that asked, and each change to every page that asked before.
         if TabNotifier.shared.handle(message.body, from: message.webView) { return }
+        // Settings > Automations and the results page of Zeus Editor.
+        if AutomationCenter.shared.handle(message.body, from: message.webView) { return }
         handler?.onScriptMessage?(message.body)
     }
 }

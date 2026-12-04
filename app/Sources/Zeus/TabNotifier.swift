@@ -210,9 +210,16 @@ final class TabNotifier: NSObject, UNUserNotificationCenterDelegate {
     /// A click on a banner brings Zeus to the front with the tab of the banner.
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
-        let tabID = response.notification.request.content.userInfo["tab"] as? String
+        let info = response.notification.request.content.userInfo
+        let tabID = info["tab"] as? String
+        let automation = info["automation"] as? String, run = info["run"] as? String
         DispatchQueue.main.async {
-            self.bannerClicked(tabID: tabID)
+            if let automation, let run {
+                Trace.log("notify: automation banner clicked")
+                AutomationCenter.shared.bannerClicked(automation: automation, run: run)
+            } else {
+                self.bannerClicked(tabID: tabID)
+            }
             completionHandler()
         }
     }
