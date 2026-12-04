@@ -142,9 +142,9 @@ let closeEpoch = tab.epoch
 tab.apply(.close)
 check("no callback acts on a closed tab", !tab.isCurrent(closeEpoch) && !tab.isCurrent(tab.epoch))
 
-print("What the phase tells a close, a quit, a mode switch, and an update")
-// One answer for every reader (the defect of the audit: a tab without a page was safe to close for a close, a quit, and
-// a mode switch, but busy for an update).
+print("What the phase tells a mode switch and an update")
+// One answer for both readers (the defect of the audit: a tab without a page was safe to close for a mode switch, but
+// busy for an update). A close and a quit ask only about tasks (TabWork).
 check("starting: zeus starts, not safe to close", lifecycle(.starting).activity == .starting)
 check("resuming: the kept session resumes, not safe to close", lifecycle(.resuming(url)).activity == .starting)
 check("loading, the page has not loaded: no chat page to ask yet, not safe to close", lifecycle(.loading(page)).activity == .starting)
@@ -184,39 +184,28 @@ check("then it ends", !tab.isSwitching && tab.beginSwitch())
 check("a closed tab does not switch", { var closed = lifecycle(.closed); return !closed.beginSwitch() }())
 
 print("Close request")
-let start = Date(timeIntervalSince1970: 1_800_000_000)
-func at(_ seconds: TimeInterval) -> Date { start.addingTimeInterval(seconds) }
 tab = lifecycle(.showing(loaded))
-let first = tab.requestClose(now: start)
-check("a close request starts: checking", first != nil && tab.close == .checking(id: first!, since: start))
-check("a second request while one runs is refused", tab.requestClose(now: at(0.1)) == nil)
-check("a draft defers the close", tab.closeAnswer(id: first!, reason: "composer-draft", now: at(0.1)) == .show("composer-draft")
-      && tab.close == .deferred(id: first!, reason: "composer-draft", since: start))
-check("the same reason again keeps the banner", tab.closeAnswer(id: first!, reason: "composer-draft", now: at(0.6)) == .wait)
-check("a new reason shows", tab.closeAnswer(id: first!, reason: "busy", now: at(1.1)) == .show("busy") && tab.close.reason == "busy")
+let first = tab.requestClose()
+check("a close request starts: checking", first != nil && tab.close == .checking(id: first!))
+check("a second request while one runs is refused", tab.requestClose() == nil)
 check("the request goes on across a phase change", { var copy = tab; copy.apply(.pageLoaded(url)); return copy.closeRuns(first!) }())
-check("safe: the tab closes", tab.closeAnswer(id: first!, reason: nil, now: at(1.6)) == .close)
+check("a task: the close question shows", tab.closeAsks(first!) && tab.close == .asking(id: first!))
+check("a second request while the question shows is refused", tab.requestClose() == nil)
 tab.cancelClose()
-check("a cancel ends the request", tab.close == .none && !tab.closeRuns(first!))
-check("an answer of the cancelled request is stale", tab.closeAnswer(id: first!, reason: nil, now: at(2)) == .stale)
-let second = tab.requestClose(now: at(3))
+check("Cancel ends the request", tab.close == .none && !tab.closeRuns(first!))
+check("an answer of the cancelled request does not ask", !tab.closeAsks(first!) && tab.close == .none)
+let second = tab.requestClose()
 check("a new request has a new number", second != nil && second != first)
-check("an answer of the old request does not act on the new one",
-      tab.closeAnswer(id: first!, reason: "busy", now: at(3.1)) == .stale && tab.close == .checking(id: second!, since: at(3)))
-check("a chat that cannot answer: the banner waits for the limit", tab.closeAnswer(id: second!, reason: "unavailable", now: at(4)) == .wait
-      && tab.close == .checking(id: second!, since: at(3)))
-check("after the limit it offers Close anyway",
-      tab.closeAnswer(id: second!, reason: "unavailable", now: at(3 + TabLifecycle.closeCheckLimit)) == .show("unavailable"))
+check("the old request does not act on the new one", !tab.closeRuns(first!) && !tab.closeAsks(first!) && tab.close == .checking(id: second!))
 tab.apply(.restart)
-check("a mode switch ends the close request", tab.close == .none && tab.closeAnswer(id: second!, reason: nil, now: at(7)) == .stale)
+check("a mode switch ends the close request", tab.close == .none && !tab.closeRuns(second!))
 tab = lifecycle(.starting)
-let failing = tab.requestClose(now: start)
+let failing = tab.requestClose()
 tab.apply(.startFailed)
-check("a failed start keeps the close request: its next check closes the tab",
-      failing != nil && tab.closeRuns(failing!) && tab.closeAnswer(id: failing!, reason: nil, now: at(1)) == .close)
+check("a failed start keeps the close request", failing != nil && tab.closeRuns(failing!) && tab.activity == .noSession)
 tab.apply(.close)
-check("the close ends the request", tab.close == .none)
-check("a closed tab takes no close request", tab.requestClose(now: at(2)) == nil)
+check("the close ends the request", tab.close == .none && !tab.closeRuns(failing!))
+check("a closed tab takes no close request", tab.requestClose() == nil)
 
 if failures == 0 { print("All checks passed."); exit(0) }
 print("\(failures) checks failed.")

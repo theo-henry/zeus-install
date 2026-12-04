@@ -199,7 +199,7 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate {
         select(tabs[(index + offset + tabs.count) % tabs.count])
     }
 
-    /// The tab shows first, so that its close banner is in view.
+    /// The tab shows first, so that its close question is about the tab in view.
     func close(_ tab: ChatTab) {
         select(tab)
         tab.requestClose()
@@ -311,11 +311,21 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate {
         strip.reload()
     }
 
-    /// The close button of the window and Cmd+W close the selected tab, as before.
+    /// The red close button of the window quits Zeus: every tab of every window closes, and the app stops. The quit asks
+    /// first only when Zeus still runs a task in a tab (`AppDelegate.applicationShouldTerminate`). Cmd+W and the close
+    /// button of a tab close one tab (`closeSelectedTab`, `close`).
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        guard let selectedTab else { return true }
-        close(selectedTab)
+        guard !tabs.isEmpty else { return true }
+        Trace.log("window close button: quit")
+        // Not from inside the close of the window: the quit can wait for callbacks on the main queue.
+        NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: 0)
         return false
+    }
+
+    /// Cmd+W: closes the selected tab, and the window with its last tab.
+    func closeSelectedTab() {
+        guard let selectedTab else { window?.close(); return }
+        close(selectedTab)
     }
 
     /// In full screen, macOS shows the title bar and its toolbar in a bar of their own, above the top of the window,

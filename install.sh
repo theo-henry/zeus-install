@@ -1805,14 +1805,14 @@ send_quit_event() {
     quit.sendEventWithOptionsTimeoutError(1, 10, null);" >/dev/null 2>&1
 }
 
-# Asks each running copy of the Zeus app in folder $1 to quit, as Zeus > Quit Zeus does: when a tab has unsent
-# text, attachments, or work in progress, the app asks first (Quit Anyway or Cancel), and the chats stay in the
+# Asks each running copy of the Zeus app in folder $1 to quit, as Zeus > Quit Zeus does: when Zeus still runs a task
+# in a tab (a Claude turn or a background shell), the app asks first (Quit or Cancel), and the chats stay in the
 # history. Returns 1 when the app is still open after 2 minutes (for example, the user clicked Cancel).
 quit_zeus_app() {
   local folder="$1" pid waited=0
   [ -n "$(zeus_app_pids "$folder")" ] || return 0
   info "The Zeus app is open. It now closes as when you quit it."
-  info "If a tab has unsent text or Zeus is working, the app asks you first. Your chats stay in the history."
+  info "If Zeus is still running a task in a tab, the app asks you first. Your chats stay in the history."
   for pid in $(zeus_app_pids "$folder"); do send_quit_event "$pid" || true; done
   while [ -n "$(zeus_app_pids "$folder")" ] && [ "$waited" -lt 120 ]; do
     sleep 1

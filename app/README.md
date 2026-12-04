@@ -137,13 +137,17 @@ A small native macOS app (Swift, AppKit, and SwiftUI) that starts Zeus without T
   In a tab that still shows its loading screen, Settings… opens when the chat page has loaded.
 - **Go to the chat.** When the consultant clicks **Go to the chat** in Zeus Editor, the chat page posts `"chat-focus"` to `window.webkit.messageHandlers.zeusApp`.
   The app then shows the tab of that chat, brings its window and the app to the front, and puts the keyboard in the chat page.
-- **Safe close.** Closing a tab asks the chat (`window.zeusApp.closeState()`) first.
-  While Zeus works, or while the chat has unsent text, attachments, or a pending send, the tab stays open with a banner, and closes when the chat is safe.
-  **Close anyway** closes the tab at once; **Cancel close** keeps the tab.
-  When the chat cannot answer (for example an older Zeus Editor plugin), the app waits 3 s, then asks: **Close anyway** or **Cancel**.
-  A tab where Zeus still starts, or resumes its chat after an update, has no chat to ask yet: it is not safe to close, with the reason "Zeus is starting".
-  The same answer goes to the quit question, the mode switch, and an update, which all wait for it or ask first (`Sources/Zeus/TabLifecycle.swift`).
-  Then the app sends SIGTERM to its `zeus`; the chat stays in the history.
+- **Close a tab.** Cmd+W and the close button of a tab close one tab; the window closes with its last tab, and the app goes on.
+  The tab closes at once, unless Zeus still runs a task in it (`Sources/Zeus/TabWork.swift`): a Claude task (a turn, also one that waits for a permission or a question, or a message on its way)
+  or a terminal task (a shell that Claude Code runs in the background after its turn).
+  Then a sheet asks first, as Terminal does: **Close** stops the tasks at once, and **Cancel** keeps the tab.
+  The app reads the tasks from the launcher state of the tab's `zeus` launch (`{op: "state"}` on its control socket): `status` is Claude Code's own record of the process,
+  `busy` or `waiting` in a turn, `shell` after a turn with a background shell, and `idle`.
+  Unsent text, a question of Claude Code outside a turn (such as the folder trust question), and a tab where Zeus still starts are not tasks.
+  A launcher that does not answer within 2 s shows no task.
+  The app sends SIGTERM to its `zeus`; with a task, also to Claude Code and every process under it, and SIGKILL after 2 s to a process that is still there (`ZeusSession.stop`).
+  Claude Code ends its background shells when it stops. The chat stays in the history.
+  The mode switch and an update still ask the chat (`window.zeusApp.closeState()`): a tab where Zeus starts, or resumes its chat after an update, is not safe to switch or update, with the reason "Zeus is starting" (`Sources/Zeus/TabLifecycle.swift`).
   In the app, the app owns closing: `zeus` runs with `ZEUS_APP=1`, so the editor does not close terminals when the page closes.
 - **Standard read block.** On a Mac with an EU vault (its disk image, or a mounted vault with its marker), open or locked, the app starts every Standard `zeus` through `/usr/bin/sandbox-exec` with a macOS sandbox profile that denies reading and writing the EU folders (`Sources/Zeus/StandardJail.swift`).
   The Standard Claude Code, its hooks, its Bash commands, and the programs that they start as child processes inherit it: `cat`, Python, or a child shell get "Operation not permitted" in those folders.
@@ -171,8 +175,10 @@ A small native macOS app (Swift, AppKit, and SwiftUI) that starts Zeus without T
 - **Old EU folders.** The app never uses or removes `~/Code/zeus-eu` or the files in a plain `~/.zeus/eu` from before the shared workspace and the vault.
   The app has an ad-hoc signature, so the keychain knows it by the hash of its code, which changes with each version: after an app update, the first unlock of the vault makes macOS ask once for the login password, so that the new Zeus can read the key. Click **Always Allow**.
   Another program that asks for the key gets the same question from macOS.
-- **No hidden sessions.** Quitting the app stops every session.
-  When tabs are not safe to close, one question lists them all: **Quit Anyway** or **Cancel**.
+- **No hidden sessions.** Quitting the app stops every session and every task, and the app leaves the Dock.
+  The red close button of a chat window quits the app, as Cmd+Q and **Quit Zeus** do.
+  When Zeus still runs a task in tabs, one sheet names each of them with its tasks: **Quit** stops every task at once and quits, **Cancel** keeps the app open.
+  Without a task, the app quits at once.
   When macOS logs out, restarts, or shuts down, the app asks nothing and closes an open quit question; without a question, the quit ends within 12 s.
   When the window of the quit question closes (its last tab's session ended), the quit ends with it, and a later quit asks again.
   `AppLifecycle.swift` keeps the phase of the app (its start and its updates) and of its quit in one value, with the table of legal transitions.
@@ -182,7 +188,7 @@ A small native macOS app (Swift, AppKit, and SwiftUI) that starts Zeus without T
   When the chat page is ready, the globe moves to the place of the chat page's own globe while the chat comes in behind it.
   A chat page without a globe (an older Zeus Editor) gets a cross-fade.
   This hand-over plays only for the first chat after the app starts; later chats (Cmd+T, **Try again**) come in at once when their page is ready.
-  The close banner and the terminal panel stay usable while the loading screen shows.
+  The terminal panel stays usable while the loading screen shows.
 - **Speech to text.** The chat and the Zeus Editor pages turn speech into text on this Mac; no audio leaves the Mac (`Sources/Zeus/Speech.swift`, `Sources/Zeus/Dictation`).
   The engine is Whisper (whisper.cpp with Metal, `Contents/Frameworks/whisper.framework`), with a local model: **Accurate** (Whisper Large V3 Turbo Q5, the default, 574 MB) or **Fast** (Whisper Tiny, English only, 78 MB).
   Whisper gives the text after Stop: while the user speaks, the page gets the audio level; after Stop, "processing", then the text.
@@ -355,8 +361,18 @@ app/test/tab-lifecycle/run.sh
 ```
 
 It tests the lifecycle of a chat tab (`Sources/Zeus/TabLifecycle.swift`) without app copies and without WebKit: each legal transition of the phases and that every other transition is refused,
-the epoch that stops a timer or a callback of an earlier phase or of the session before a mode switch, what the phase tells a close, a quit, a mode switch, and an update,
-Settings… before the chat page has loaded, the mode switch of the tab, and the close request.
+the epoch that stops a timer or a callback of an earlier phase or of the session before a mode switch, what the phase tells a mode switch and an update,
+Settings… before the chat page has loaded, the mode switch of the tab, and the close request (its task check and its question).
+
+## Test the tasks of a tab
+
+```bash
+app/test/tab-work/run.sh
+```
+
+It tests which launcher states are a Claude task or a terminal task (`Sources/Zeus/TabWork.swift`) without app copies:
+a turn, a turn that waits, a message on its way, and a background shell are tasks; idle, a question outside a turn, unsent text, an ended Claude Code, and no answer are not.
+It also tests the words of the close and quit questions.
 
 ## Test the tab notifications
 
@@ -489,12 +505,14 @@ It presses the app's buttons through the debug test actions and checks the trace
    with the terminal open, a click in the chat box takes the keyboard, and a one-line and a multi-line paste go into the chat box, not into the terminal;
    after a click in the terminal, a paste reaches its session; a tab that shows again gives the keyboard back to the part that had it;
    in full screen, twice, the tabs start at the left edge and the bar of the title bar hides with the menu bar, and after full screen the tabs start after the window buttons again;
-   a close while Zeus works waits for the turn; closing one tab keeps the others; a chat that cannot answer the close check
-   (older editor plugin) waits 3 s, then **Close anyway** closes it; **Close anyway** also stops a busy tab; quitting stops every session.
-2. One tab has unsent text and one tab is busy: a logout that another app cancels changes nothing, a later quit asks about both tabs,
+   a tab with unsent text and no task closes at once; Cmd+W on a tab with a turn asks first (a Claude task), **Cancel** keeps the tab and its turn,
+   and the tab closes at once after the turn; closing one tab keeps the others; a tab with an older editor plugin closes at once;
+   **Close** on a tab with a turn and a background shell (the question names the Claude task: Claude Code reports `busy` while a turn runs) stops the turn, the shell, and Claude Code at once;
+   the red close button of the window asks to quit for the tab with a background shell only, and **Quit** quits the app at once with no shell or Claude Code left.
+2. One tab has unsent text and one tab runs a turn: a logout that another app cancels changes nothing, a later quit asks about the tab with the turn only,
    and a logout while that question is open stops every session and quits within 12 s without an answer;
-   the quit event of a logout while a quit still checks the tabs asks nothing, also after the check, and quits within 12 s.
-   The quit of the install line (`quit_zeus_app` in `install.sh`) asks about unsent text as the app's own quit does, and the install line waits.
+   the quit event of a logout while a quit still checks the tabs (a launcher that does not answer) asks nothing, also after the check, and quits within 12 s.
+   The quit of the install line (`quit_zeus_app` in `install.sh`) asks about a running turn as the app's own quit does, and the install line waits.
 3. Speech to text with a simulated recognizer (`ZEUS_APP_TEST_SPEECH`, debug builds): the chat page keeps `window.zeusApp.speech` after it sets `window.zeusApp`;
    the languages and the default come to the page; a start listens, the words come in, and a stop gives the final text, which replaces only the dictated part of the message;
    a second start is busy; a language without recognition on the Mac gives `no-on-device`; showing another tab stops it; it runs in a Zeus Editor page,
@@ -540,7 +558,7 @@ the week bar at 0, 50, 80, 100, and 130 % of the limit (green, amber, then full 
 the week pop-up with only the used days, and no bar for a Standard tab; Standard and EU tabs on the same project; a switch to Standard and back without the handover choice;
 and the restore of both tabs after an app start, with the EU record in the app folder; the vault disk image and the old EU folders stay untouched.
 Then a new app run whose first chat page does not say "chat-ready" switches the mode of its tab before the hand-over: the page-load timer of the old page is ignored, and the new chat hands over only after its own page has loaded.
-Last, a tab where Zeus starts, and a tab that resumes its kept chat, are not safe to close: the update waits for them, Cmd+W shows "Zeus is starting" with **Close anyway**, the mode switch asks first, and the quit question lists them.
+Last, a tab where Zeus starts, and a tab that resumes its kept chat: the update waits for them and the mode switch asks first, but they run no task, so Cmd+W closes them at once and the quit asks nothing.
 
 `--signin` runs the Google sign-in step of the setup (`app/test/sim/signin.sh`) with a simulated `gcloud` and simulated Google answers:
 the pop-ups ask if Google Cloud is set up with the Apolix email (**Not yet, open Google Cloud** opens the console and asks for the terms), offer a new try after a sign-in without the Cloud access box, and offer another account to an account without access;
@@ -548,7 +566,7 @@ the pop-ups ask if Google Cloud is set up with the Apolix email (**Not yet, open
 after the roles, the setup again sets the EU quota project without a question or a second sign-in; a Mac that is signed in gets no question;
 in Terminal use, the same results are warnings that do not stop the setup, and without a keyboard an expired sign-in is skipped with a note.
 
-`--quit` runs the quit scenario (`app/test/sim/quit.sh`): a quit asks about unsent text; the tab's session ends while the question shows,
+`--quit` runs the quit scenario (`app/test/sim/quit.sh`): a quit asks about a running turn; the tab's session ends while the question shows,
 so the tab and its window close; the quit ends with that window (AppKit does not call the completion of a sheet whose window closes), and a later quit of a new chat quits the app.
 
 `--vault` runs the EU vault and Standard read block scenario (`app/test/sim/vault.sh`) with a real encrypted disk image in the temporary home folder,

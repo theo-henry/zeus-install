@@ -28,9 +28,9 @@ import Foundation
 /// |------------------------------|-----------------------------------------|---------------|
 /// | idle                         | terminate (user, sessions run)          | checkingTabs  |
 /// | idle, checkingTabs, asking   | terminate (macOS, sessions run)         | stopping      |
-/// | checkingTabs                 | tabsChecked (no unsafe tab or window)   | approved      |
-/// | checkingTabs                 | tabsChecked (unsafe tab in a window)    | asking        |
-/// | asking                       | answered (Quit Anyway)                  | approved      |
+/// | checkingTabs                 | tabsChecked (no task, or no window)     | approved      |
+/// | checkingTabs                 | tabsChecked (a task in a tab)           | asking        |
+/// | asking                       | answered (Quit)                         | approved      |
 /// | asking                       | answered (Cancel)                       | idle          |
 /// | asking                       | questionWindowClosed                    | idle          |
 /// | idle, checkingTabs, asking   | approve (power off, test action)        | approved      |
@@ -135,11 +135,11 @@ struct AppLifecycle<Question: AnyObject> {
         }
     }
 
-    /// The tab check of a user quit ended. `unsafeWindow`: the window of the first tab that is not safe to close, or nil
-    /// when every tab is safe (or that tab has no window).
-    mutating func tabsChecked(unsafeWindow: Question?) -> QuitStep {
+    /// The tab check of a user quit ended. `busyWindow`: the window of the first tab where Zeus still runs a task
+    /// (`TabWork`), or nil when no task runs (or that tab has no window).
+    mutating func tabsChecked(busyWindow: Question?) -> QuitStep {
         guard quit == .checkingTabs else { return .ignored }
-        guard let window = unsafeWindow else {
+        guard let window = busyWindow else {
             quit = .approved
             return .approved(endQuestion: nil)
         }
@@ -254,7 +254,7 @@ enum AppEvent: String {
 enum QuitPhase<Question: AnyObject>: Equatable, CustomStringConvertible {
     /// No quit runs.
     case idle
-    /// A user quit asks each tab if it is safe to close.
+    /// A user quit checks each tab for tasks.
     case checkingTabs
     /// The quit question shows as a sheet on this window.
     case asking(Question)

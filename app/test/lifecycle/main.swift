@@ -87,12 +87,12 @@ func checking() -> Lifecycle {
 }
 func asking() -> Lifecycle {
     var value = checking()
-    _ = value.tabsChecked(unsafeWindow: window)
+    _ = value.tabsChecked(busyWindow: window)
     return value
 }
 func approved() -> Lifecycle {
     var value = checking()
-    _ = value.tabsChecked(unsafeWindow: nil)
+    _ = value.tabsChecked(busyWindow: nil)
     return value
 }
 func stopping() -> Lifecycle {
@@ -167,20 +167,20 @@ do {
 do {
     var value = checking()
     check("checking-tabs: every tab safe approves the quit",
-          value.tabsChecked(unsafeWindow: nil) == .approved(endQuestion: nil) && value.quit == .approved)
+          value.tabsChecked(busyWindow: nil) == .approved(endQuestion: nil) && value.quit == .approved)
     value = checking()
     check("checking-tabs: an unsafe tab asks on its window",
-          value.tabsChecked(unsafeWindow: window) == .ask(window) && value.quit == .asking(window))
+          value.tabsChecked(busyWindow: window) == .ask(window) && value.quit == .asking(window))
 }
 for (name, make, phase) in quitStates where name != "checking-tabs" {
     var value = make()
-    check("\(name): a late tab check is ignored", value.tabsChecked(unsafeWindow: window) == .ignored && value.quit == phase)
+    check("\(name): a late tab check is ignored", value.tabsChecked(busyWindow: window) == .ignored && value.quit == phase)
 }
 
 // answered.
 do {
     var value = asking()
-    check("asking: Quit Anyway approves the quit", value.answered(quitAnyway: true, on: window) == .approved(endQuestion: nil)
+    check("asking: Quit approves the quit", value.answered(quitAnyway: true, on: window) == .approved(endQuestion: nil)
         && value.quit == .approved)
     value = asking()
     check("asking: Cancel ends the quit", value.answered(quitAnyway: false, on: window) == .cancelled && value.quit == .idle)

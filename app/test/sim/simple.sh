@@ -236,12 +236,12 @@ switch_before_hand_over() {
   stop_app
 }
 
-# A tab where Zeus starts (no chat page yet) or resumes its kept session after an update gives one answer to each reader:
-# "starting", the reason that the chat page itself gives while Claude Code starts (TabLifecycle.Activity). Cmd+W shows the
-# close banner with Close anyway, the mode switch asks first, the update waits, and the quit question lists the tab.
+# A tab where Zeus starts (no chat page yet) or resumes its kept session after an update: the update waits for it and the
+# mode switch asks first ("starting", the reason that the chat page itself gives while Claude Code starts,
+# TabLifecycle.Activity). It runs no task (TabWork): Cmd+W closes it at once, and a quit asks nothing.
 not_safe_while_starting() {
   echo
-  echo "A tab where Zeus starts or resumes is not safe to close: Cmd+W, the mode switch, the update, and the quit"
+  echo "A tab where Zeus starts or resumes: the mode switch and the update wait, Cmd+W and the quit do not"
   rm -f "$STATE/slow-start" "$STATE/slow-resume" "$STATE/no-chat-ready" "$STATE/slow-page"
   launch_app eu-simple-starting ZEUS_APP_TEST_VAULT_AUTH=fail
   need "the app opens a chat" 'wait_for "page loaded: http://127.0.0.1:[0-9]*/chat/" $PAGE_LOAD_LIMIT && sleep 1'
@@ -272,12 +272,6 @@ starting_readers() {
   grep -Eq "session $pid started \((restore, )?eu\)" "$TRACE" && target=standard
   act test-busy-tabs
   check "$phase: the update waits for the tab" 'wait_for "busy tabs: 1" 10'
-  act close-chat
-  check "$phase: Cmd+W shows that Zeus is starting, with Close anyway" 'wait_for "close deferred: $pid starting" 10'
-  shot "$shots-close"
-  check "$phase: the tab stays open" 'sleep 1 && ! grep -q "^$pid stop" "$STATE/sessions"'
-  act test-cancel-close
-  check "$phase: Cancel close keeps the tab" 'wait_for "close cancelled: $pid" 10'
   act "test-mode:$target"
   wait_for "tab mode: $pid switch to $target asked" 10 >/dev/null || true
   act test-alert:0
@@ -285,15 +279,13 @@ starting_readers() {
   shot "$shots-switch"
   act test-alert:1
   check "$phase: Cancel keeps the tab in its mode" 'wait_for "tab mode: $pid switch cancelled" 10 && ! grep -q "^$pid stop" "$STATE/sessions"'
+  act close-chat
+  check "$phase: Cmd+W closes the tab at once, without a question" \
+    'sleep 2 && grep -q "^$pid stop" "$STATE/sessions" && ! grep -q "close asks: $pid" "$TRACE"'
   act quit
-  check "$phase: the quit question lists the tab" 'wait_for "quit deferred: .*starting" 10'
-  shot "$shots-quit"
-  # A logout (macOS first warns of the power off, then sends the quit event) ends the quit question and the app.
-  act test-power-off
-  "$BIN/logout" "$APP_PID"
   local waited=0
   while kill -0 "$APP_PID" 2>/dev/null && [ "$waited" -lt 40 ]; do sleep 0.5; waited=$((waited + 1)); done
-  check "$phase: a logout then ends the app" '! kill -0 "$APP_PID" 2>/dev/null'
+  check "$phase: the quit asks nothing and the app quits" '! kill -0 "$APP_PID" 2>/dev/null && ! grep -q "quit asks" "$TRACE"'
   kill -0 "$APP_PID" 2>/dev/null && kill "$APP_PID"
   APP_PID=""
   return 0

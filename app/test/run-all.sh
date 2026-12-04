@@ -53,6 +53,7 @@ SUITES=(
   "gcloud python|120|gcloud-python"
   "update handoff|120|update-handoff"
   "tab lifecycle|120|tab-lifecycle"
+  "tab work|120|tab-work"
   "tab notify|120|tab-notify"
   "eu week|120|eu-week"
   "app lifecycle|120|lifecycle"

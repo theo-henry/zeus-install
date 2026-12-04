@@ -1,6 +1,6 @@
 # Quit scenario of the app on a simulated Mac (app/test/sim/run.sh --quit). Sourced by run.sh: it uses its helpers
 # (act, check, need, wait_for, launch_app, ...) and eu_sandbox of eu.sh for an installed Mac.
-# The quit question is a sheet on the window of the first unsafe tab. When that window closes while the question shows
+# The quit question is a sheet on the window of the first tab where Zeus runs a task. When that window closes while the question shows
 # (the tab's Zeus session ended, for example with Stop in the menu bar item), AppKit does not call the sheet's
 # completion handler: the quit must end there, so that a later quit asks again or quits.
 # check runs its test, in single quotes, with eval; ShellCheck does not see the variables in it.
@@ -13,12 +13,17 @@ quit_scenario() {
   echo
   echo "Scenario quit: the window of the quit question closes, then a later quit"
   eu_sandbox
+  # A long turn: it still runs while the question shows.
+  touch "$STATE/long-turn"
   launch_app quit
   need "the app opens a chat" 'wait_for "page loaded: http://127.0.0.1" 30 && sleep 1'
+  rm -f "$STATE/long-turn"
   act test-draft
+  sleep 0.3
+  act test-send
   sleep 0.5
   act quit
-  need "a quit asks about the unsent text" 'wait_for "quit deferred: .*composer-draft" 10'
+  need "a quit asks about the running turn" 'wait_for "quit asks: [0-9]*=claude$" 10'
   shot quit-1-question
   # The session of the tab ends while the question shows: the tab closes, and its window with it.
   kill -TERM "$(zeus_pid 1)"

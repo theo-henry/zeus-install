@@ -157,11 +157,36 @@ final class ZeusSession: TerminalSource {
     func resize(rows: UInt16, cols: UInt16) { process.resize(rows: rows, cols: cols) }
 
     /// Ends the session the way Ctrl+C in Terminal would end `zeus`: it stops Claude Code and cleans up.
-    func stop() {
+    /// `claudePID`: the Claude Code process of the session (`TabWork.Check`), which a task still uses. It gets SIGTERM
+    /// at the same time as `zeus`, so that its turn and its background shells stop at once and not after the up to
+    /// 7 seconds that zeus gives an `/exit`. Each process under it that still runs after `taskGrace` seconds gets SIGKILL.
+    /// Returns those processes (Claude Code and every process under it), for a quit that ends before `taskGrace`.
+    @discardableResult
+    func stop(claudePID: pid_t? = nil) -> [ProcessTree.Process] {
+        var tasks: [ProcessTree.Process] = []
         stopRequested = true
+        if let claudePID, process.isRunning {
+            // Only a Claude Code process of this session: an old process ID can belong to another process now.
+            let tree = ProcessTree.now()
+            tasks = tree.subtree(of: process.pid).contains(where: { $0.pid == claudePID }) ? tree.subtree(of: claudePID) : []
+            if !tasks.isEmpty {
+                Trace.log("session \(pid) stops its tasks: \(tasks.count) processes")
+                ProcessTree.signal(tasks, SIGTERM)
+                DispatchQueue.main.asyncAfter(deadline: .now() + Self.taskGrace) { [tasks] in
+                    let left = ProcessTree.alive(tasks)
+                    guard !left.isEmpty else { return }
+                    Trace.log("session \(self.pid) kills \(left.count) task processes")
+                    ProcessTree.signal(left, SIGKILL)
+                }
+            }
+        }
         // zeus gives Claude Code up to 7 seconds to stop, then removes its launch record; wait longer than that.
         process.terminate(grace: 10)
+        return tasks
     }
+
+    /// How long Claude Code and its shells get to stop after SIGTERM before SIGKILL.
+    static let taskGrace: TimeInterval = 2
 }
 
 /// All the sessions of this app. A session never outlives the app: if the app crashes, its hidden
@@ -195,11 +220,20 @@ final class SessionManager {
     }
 
     /// Stops every session and calls `completion` when they have ended, or after `timeout` seconds.
-    func stopAll(timeout: TimeInterval = 12, completion: @escaping () -> Void) {
+    /// `claudePIDs`: the Claude Code process of a session (by its `id`), which stops at once with its tasks.
+    func stopAll(timeout: TimeInterval = 12, claudePIDs: [UUID: pid_t] = [:], completion: @escaping () -> Void) {
         let alive = sessions.filter(\.isAlive)
         if alive.isEmpty { completion(); return }
-        alive.forEach { $0.stop() }
-        waitUntilEnded(timeout: timeout, completion: completion)
+        let tasks = alive.flatMap { $0.stop(claudePID: claudePIDs[$0.id]) }
+        waitUntilEnded(timeout: timeout) {
+            // The app can quit before the SIGKILL of `ZeusSession.stop`: a task process that is still there gets it now.
+            let left = ProcessTree.alive(tasks)
+            if !left.isEmpty {
+                Trace.log("quit kills \(left.count) task processes")
+                ProcessTree.signal(left, SIGKILL)
+            }
+            completion()
+        }
     }
 
     /// Calls `completion` when no session is alive, or after `timeout` seconds. It stops nothing.
