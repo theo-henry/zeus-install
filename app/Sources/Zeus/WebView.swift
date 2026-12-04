@@ -194,8 +194,11 @@ final class WebViewHandler: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
         return nil
     }
 
+    /// A page that calls window.close() closes its Zeus Editor window. A chat page does not close its chat window: the
+    /// close button of that window quits the app.
     func webViewDidClose(_ webView: WKWebView) {
-        webView.window?.performClose(nil)
+        guard let window = webView.window, !(window is ChatTabWindow) else { return }
+        window.performClose(nil)
     }
 
     func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,

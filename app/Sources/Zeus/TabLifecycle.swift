@@ -17,8 +17,8 @@ import Foundation
 /// sign-in) keeps the epoch of the moment it was made and acts only while the epoch is the same. So a callback of an
 /// earlier phase, or of the session before a mode switch, can not act on the tab.
 ///
-/// The close request has its own number: a close check goes on across a phase change, such as the end of a hand-over,
-/// and ends only with a cancel, a restart, or the close.
+/// The close request has its own number: its task check and its question go on across a phase change, such as the end of
+/// a hand-over, and end only with a cancel, a restart, or the close.
 ///
 /// It is pure Foundation code (no AppKit, no WebKit), so that a unit test compiles it alone (app/test/tab-lifecycle).
 struct TabLifecycle: Equatable {
@@ -86,10 +86,11 @@ struct TabLifecycle: Equatable {
         case close
     }
 
-    /// What the phase alone tells a close, a quit, a mode switch, and an update, before they ask the chat page.
-    /// All four use the same answer: a tab where Zeus starts is not safe to close ("starting", the reason that the chat
-    /// page itself gives while Claude Code starts). A start can update the Zeus checkout or resume a kept session, and
-    /// a resuming tab still has the unsent text that the update kept; ending it then can leave that work half done.
+    /// What the phase alone tells a mode switch and an update, before they ask the chat page: a tab where Zeus starts
+    /// is not safe to close ("starting", the reason that the chat page itself gives while Claude Code starts). A start can
+    /// update the Zeus checkout or resume a kept session, and a resuming tab still has the unsent text that the update
+    /// kept; ending it then can leave that work half done. A close and a quit ask only about tasks (`TabWork`): a tab
+    /// without a session closes at once, and a tab where Zeus starts runs no task yet.
     enum Activity: Equatable {
         /// No session runs: the start failed, or the tab closed. Safe to close.
         case noSession
@@ -100,41 +101,23 @@ struct TabLifecycle: Equatable {
         case chat
     }
 
-    /// A close that the user asked for, while the app asks the chat if the tab is safe to close.
+    /// A close that the user asked for (Cmd+W, the close button of the tab).
     enum CloseRequest: Equatable {
         case none
-        /// The app asks the chat page, again every 0.5 s, until it is safe to close.
-        case checking(id: Int, since: Date)
-        /// The chat said why the tab is not safe to close: the banner shows it and offers Close anyway. The app goes on
-        /// asking, and closes the tab when the chat says that it is safe.
-        case deferred(id: Int, reason: String, since: Date)
+        /// The app reads the tasks of the tab (`TabWork`).
+        case checking(id: Int)
+        /// A task runs: the close question shows (Close or Cancel).
+        case asking(id: Int)
 
         var id: Int? {
             switch self {
             case .none: return nil
-            case let .checking(id, _), let .deferred(id, _, _): return id
+            case let .checking(id), let .asking(id): return id
             }
         }
-
-        var reason: String? {
-            if case let .deferred(_, reason, _) = self { return reason }
-            return nil
-        }
     }
 
-    /// The next step of a close request after an answer of the chat.
-    enum CloseStep: Equatable {
-        /// The answer is of a close request that ended (cancelled, restarted, closed).
-        case stale
-        /// Safe to close: the tab closes.
-        case close
-        /// Not safe yet, and the banner stays as it is: ask again.
-        case wait
-        /// Not safe, for this new reason: the banner shows it and offers Close anyway; ask again.
-        case show(String)
-    }
-
-    /// How long the app waits for a chat that cannot answer the close check before it offers to close anyway.
+    /// How long the app waits for a chat that cannot answer the close check of a mode switch or an update.
     static let closeCheckLimit: TimeInterval = 3
 
     private(set) var phase: Phase = .starting
@@ -194,7 +177,7 @@ struct TabLifecycle: Equatable {
             close = .none
             settingsWanted = false
         case .startFailed:
-            // No chat page comes. A close request goes on: its next check finds no session and closes the tab.
+            // No chat page comes. A close request goes on: the tab has no task, so it closes.
             settingsWanted = false
         default:
             break
@@ -255,30 +238,22 @@ struct TabLifecycle: Equatable {
     // MARK: Close request
 
     /// Starts a close request. Returns its number, or nil when the tab closed or a close request already runs.
-    mutating func requestClose(now: Date) -> Int? {
+    mutating func requestClose() -> Int? {
         guard phase != .closed, close == .none else { return nil }
         lastCloseID += 1
-        close = .checking(id: lastCloseID, since: now)
+        close = .checking(id: lastCloseID)
         return lastCloseID
     }
 
     /// The close request with this number still runs.
     func closeRuns(_ id: Int) -> Bool { phase != .closed && close.id == id }
 
-    /// The chat answered close request `id`: nil when it is safe to close, else the reason. A chat that cannot answer
-    /// ("unavailable") gets `closeCheckLimit` seconds after the request before the banner offers Close anyway.
-    mutating func closeAnswer(id: Int, reason: String?, now: Date) -> CloseStep {
-        guard closeRuns(id) else { return .stale }
-        guard let reason else { return .close }
-        let since: Date
-        switch close {
-        case let .checking(_, start), let .deferred(_, _, start): since = start
-        case .none: return .stale
-        }
-        let waiting = reason == "unavailable" && now.timeIntervalSince(since) < Self.closeCheckLimit
-        guard !waiting, reason != close.reason else { return .wait }
-        close = .deferred(id: id, reason: reason, since: since)
-        return .show(reason)
+    /// A task runs in the tab: close request `id` shows the close question. Returns false when the request ended.
+    @discardableResult
+    mutating func closeAsks(_ id: Int) -> Bool {
+        guard closeRuns(id) else { return false }
+        close = .asking(id: id)
+        return true
     }
 
     /// Ends the close request. Returns false when none ran.

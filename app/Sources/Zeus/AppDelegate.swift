@@ -164,8 +164,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
-    /// Quitting the app ends every session, so that no Claude Code session keeps running unseen.
-    /// A user quit checks the tabs first and asks one question for all tabs that are not safe to close;
+    /// Quitting the app (Cmd+Q, Quit Zeus, the red close button of a chat window) ends every session and every task,
+    /// so that no Claude Code session or background shell keeps running unseen, and the app leaves the Dock.
+    /// A user quit checks the tabs first and asks one question for all tabs where Zeus still runs a task (`TabWork`);
     /// it waits for that answer outside the quit, so that a macOS log out, restart, or shut down still
     /// reaches the app. A quit that macOS starts asks nothing and ends within 12 s.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -206,21 +207,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private func checkTabsBeforeQuit() {
         let tabs = chatTabs
         guard !tabs.isEmpty else { confirmQuit([]); return }
-        var unsafe: [(ChatTab, String)] = []
+        var busy: [(ChatTab, [TabTask])] = []
         var remaining = tabs.count
         for tab in tabs {
-            tab.closeState { [weak self] reason in
-                if let reason { unsafe.append((tab, reason)) }
+            tab.checkTasks { [weak self] check in
+                if !check.tasks.isEmpty { busy.append((tab, check.tasks)) }
                 remaining -= 1
-                if remaining == 0 { DispatchQueue.main.async { self?.confirmQuit(unsafe) } }
+                if remaining == 0 {
+                    // In the order of the tabs, not of the answers.
+                    let ordered = tabs.compactMap { tab in busy.first { $0.0 === tab } }
+                    self?.confirmQuit(ordered)
+                }
             }
         }
     }
 
-    private func confirmQuit(_ unsafe: [(ChatTab, String)]) {
-        let first = unsafe.first?.0
+    /// The quit question, as Terminal asks before it quits while a process runs: it names each tab where Zeus still runs
+    /// a task, and offers Quit (every task stops, and the app quits at once) or Cancel.
+    private func confirmQuit(_ busy: [(ChatTab, [TabTask])]) {
+        let first = busy.first?.0
         let window: NSWindow
-        switch lifecycle.tabsChecked(unsafeWindow: first?.host?.window) {
+        switch lifecycle.tabsChecked(busyWindow: first?.host?.window) {
         case .approved:
             terminateAfterApproval()
             return
@@ -230,12 +237,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             return
         }
         if let first { first.host?.select(first) }
-        Trace.log("quit deferred: \(unsafe.map(\.1).joined(separator: " "))")
+        Trace.log("quit asks: " + busy.map { "\($0.0.session.pid)=\($0.1.map(\.rawValue).joined(separator: ","))" }.joined(separator: " "))
+        // Tabs of the same name get their place in their window: "Project (tab 2)".
+        let names = busy.map(\.0.tabName.title)
+        let question = TabWork.quitQuestion(busy.map { tab, tasks in
+            let name = tab.tabName.title
+            guard names.filter({ $0 == name }).count > 1, let index = tab.host?.tabs.firstIndex(where: { $0 === tab }) else {
+                return (name: name, tasks: tasks)
+            }
+            return (name: "\(name) (tab \(index + 1))", tasks: tasks)
+        })
         let alert = NSAlert()
-        alert.messageText = unsafe.count == 1 ? "A Zeus tab is not safe to close" : "\(unsafe.count) Zeus tabs are not safe to close"
-        alert.informativeText = unsafe.map { "\($0.0.tabName.title): \(ChatTab.closeSummary(for: $0.1))" }
-            .joined(separator: "\n") + "\n\nIf you quit, Zeus stops in every tab."
-        alert.addButton(withTitle: "Quit Anyway")
+        alert.messageText = question.title
+        alert.informativeText = question.text
+        alert.addButton(withTitle: "Quit")
         alert.addButton(withTitle: "Cancel")
         Front.show(window)
         Front.activate()
@@ -245,10 +260,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                                                                       queue: .main) { [weak self, weak window] _ in
             guard let self, let window, self.lifecycle.questionWindowClosed(window) == .cancelled else { return }
             Trace.log("quit cancelled: the window of the question closed")
+            if self.openAlert === alert { self.openAlert = nil }
             self.endQuitQuestion(on: window)
         }
+        // The quit question replaces another question on the window, such as the close question of a tab: it ends as Cancel.
+        if let sheet = window.attachedSheet { window.endSheet(sheet, returnCode: .cancel) }
+        openAlert = alert
         Front.beginSheet(alert, for: window) { [weak self, weak window] response in
             guard let self, let window else { return }
+            if self.openAlert === alert { self.openAlert = nil }
             // An answer that comes after the quit was approved or ended (the sheet ended by the app) changes nothing.
             switch self.lifecycle.answered(quitAnyway: response == .alertFirstButtonReturn, on: window) {
             case .approved:
@@ -287,11 +307,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         quitQuestionObserver = nil
     }
 
-    /// The close check takes at most `closeCheckLimit`, so the quit ends within 12 s, and the EU vault lock within 4 s more.
-    /// The vault locks after the sessions stopped, so no EU session uses it then.
+    /// The task check takes at most `TabWork.stateLimit`, so the quit ends within 12 s, and the EU vault lock within 4 s more.
+    /// The vault locks after the sessions stopped, so no EU session uses it then. The Claude Code process of each tab that
+    /// the quit checked stops at once with its tasks and background shells (`ZeusSession.stop`); a quit of macOS that
+    /// checked no tab lets zeus end Claude Code, which ends its background shells.
     private func stopAllAndQuit() {
         SpeechService.shared.cancelAll(reason: "app quits")
-        SessionManager.shared.stopAll(timeout: 12 - ChatTab.closeCheckLimit) {
+        var claudePIDs: [UUID: pid_t] = [:]
+        for tab in chatTabs { if let pid = tab.lastCheck.claudePID { claudePIDs[tab.session.id] = pid } }
+        SessionManager.shared.stopAll(timeout: 12 - TabWork.stateLimit, claudePIDs: claudePIDs) {
             EUVault.shared.lockForQuit { NSApp.reply(toApplicationShouldTerminate: true) }
         }
     }
@@ -354,6 +378,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private func makeTab(_ session: ZeusSession, restore: TabRestore.Tab? = nil) -> ChatTab {
         let tab = ChatTab(session: session, restore: restore)
         tab.onClosed = { [weak self] closed in self?.chatTabs.removeAll { $0 === closed } }
+        tab.onAsk = { [weak self] alert, window, completion in self?.ask(alert, on: window, completion: completion) }
         tab.onRetry = { [weak self, weak tab] in
             let mode = tab?.mode ?? .standard
             tab?.requestClose()
@@ -927,8 +952,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 }
             case "test-settings-changed":
                 self.chatTabs.last?.webView.evaluateJavaScript("window.webkit.messageHandlers.zeusApp.postMessage({type: 'settings-changed'})")
-            case "test-cancel-close": self.chatTabs.last?.cancelClose()
-            case "test-close-anyway": self.chatTabs.last?.closeAnyway()
+            // The red close button of the window of the last tab.
+            case "test-window-close-button": self.chatTabs.last?.host?.window?.performClose(nil)
+            // Cmd+W in the window of the last tab, with that tab selected.
+            case "test-cmd-w":
+                guard let tab = self.chatTabs.last, let host = tab.host else { break }
+                host.select(tab)
+                host.closeSelectedTab()
+            // The tasks of each tab, in the order of the tabs.
+            case "test-tasks":
+                let tabs = self.chatTabs
+                var checks: [String?] = Array(repeating: nil, count: tabs.count)
+                for (index, tab) in tabs.enumerated() {
+                    tab.checkTasks { check in
+                        checks[index] = "\(tab.session.pid)=\(check.tasks.map(\.rawValue).joined(separator: ",")).claude=\(check.claudePID.map(String.init) ?? "-")"
+                        if !checks.contains(where: { $0 == nil }) { Trace.log("tasks: \(checks.compactMap { $0 }.joined(separator: " "))") }
+                    }
+                }
             case "new-chat": self.newChat(nil)
             case "close-chat": self.chatTabs.last.map { $0.host?.close($0) }
             case "toggle-terminal": self.chatTabs.last?.toggleTerminal()
@@ -1220,7 +1260,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     /// Cmd+W closes the selected tab of a chat window, and the window with its last tab.
     func menuNeedsUpdate(_ menu: NSMenu) {
         let tabs = keyChatWindow?.tabs.count ?? 0
-        menu.items.first { $0.action == #selector(NSWindow.performClose(_:)) }?.title = tabs > 1 ? "Close Tab" : "Close Window"
+        menu.items.first { $0.action == #selector(closeTabOrWindow(_:)) }?.title = tabs > 1 ? "Close Tab" : "Close Window"
+    }
+
+    /// Cmd+W: in a chat window, it closes the selected tab (with its question when a task runs), and the window with its
+    /// last tab; the app goes on. Any other window closes as with its close button. The red close button of a chat
+    /// window quits the app instead (`ChatWindowController.windowShouldClose`).
+    @objc func closeTabOrWindow(_ sender: Any?) {
+        guard let window = NSApp.keyWindow, !window.isSheet else { return }
+        if let host = chatWindows.first(where: { $0.window === window }) {
+            host.closeSelectedTab()
+        } else {
+            window.performClose(sender)
+        }
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
@@ -1231,6 +1283,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             let pinned = DockPin.isPinned()
             menuItem.state = pinned ? .on : .off
             return !pinned
+        case #selector(closeTabOrWindow(_:)):
+            return NSApp.keyWindow.map { !$0.isSheet } ?? false
         case #selector(reloadPage(_:)), #selector(zoomIn(_:)), #selector(zoomOut(_:)), #selector(actualSize(_:)), #selector(openSettings(_:)):
             return keyWebView != nil
         default:
@@ -1265,7 +1319,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         let newEU = file.addItem(withTitle: "New EU Chat", action: #selector(newEUChat(_:)), keyEquivalent: "t")
         newEU.keyEquivalentModifierMask = [.command, .shift]
         file.addItem(.separator())
-        actionItems[.closeTab] = file.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        actionItems[.closeTab] = file.addItem(withTitle: "Close Window", action: #selector(closeTabOrWindow(_:)), keyEquivalent: "w")
         file.delegate = self
         main.addItem(submenu: file)
 

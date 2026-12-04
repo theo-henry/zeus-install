@@ -6,7 +6,7 @@ import WebKit
 /// the other mode ends the session and starts a new chat of the other mode in the same tab (`switchSession`).
 final class ChatTab: NSObject {
     private(set) var session: ZeusSession
-    /// The content of the tab: the close banner, the page, and the terminal.
+    /// The content of the tab: the page and the terminal.
     let view = NSStackView()
     /// The window that shows the tab.
     weak var host: ChatWindowController?
@@ -31,11 +31,6 @@ final class ChatTab: NSObject {
     private var terminal: TerminalPanel!
     /// The terminal had the keyboard when the tab last went out of view (or the rename field took the keyboard).
     private var keyboardWasInTerminal = false
-    private let closeBanner = NSStackView()
-    private let closeLabel = NSTextField(labelWithString: "")
-    private let closeSpinner = NSProgressIndicator()
-    private let closeAnywayButton = NSButton()
-    private let cancelCloseButton = NSButton()
 
     /// The tab as it was before an update from the settings, which this tab opens again (`TabRestore`). Its Claude Code
     /// session resumes before the chat page loads (the phase `resuming`); its unsent text of the message box goes back
@@ -45,6 +40,10 @@ final class ChatTab: NSObject {
     var onRunSetup: (() -> Void)?
     var onRetry: (() -> Void)?
     var onClosed: ((ChatTab) -> Void)?
+    /// Shows a question of the tab (the close question) as a sheet on this window, or on another window of the app.
+    var onAsk: ((NSAlert, NSWindow?, @escaping (NSApplication.ModalResponse) -> Void) -> Void)?
+    /// The result of the last task check of the tab (`checkTasks`): a quit stops its Claude Code at once.
+    private(set) var lastCheck = TabWork.Check.none
     /// The status page of an EU start asks to switch this tab to Standard ("Switch to Standard"): the app asks first.
     var onSwitchToStandard: (() -> Void)?
     /// The app switches the mode of this tab now: no other switch of the tab starts.
@@ -74,13 +73,12 @@ final class ChatTab: NSObject {
             tabName.setProject(restore.project)
             tabName.rename(restore.customName)
         }
-        makeCloseBanner()
         let content = self.view
-        for part in [closeBanner, webView!, terminal.webView] { content.addArrangedSubview(part) }
+        for part in [webView!, terminal.webView] { content.addArrangedSubview(part) }
         content.orientation = .vertical
         content.spacing = 0
         content.alignment = .leading
-        for view in [closeBanner, webView!, terminal.webView] {
+        for view in [webView!, terminal.webView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             view.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
         }
@@ -173,16 +171,14 @@ final class ChatTab: NSObject {
     /// and its terminal panel; the chat page is made again, because the web data of a page is fixed when it is made.
     func switchSession(to newSession: ZeusSession) {
         let old = session
-        // A new epoch: the callbacks of the old session and its page can not act on the tab. A close that waited for the
-        // old chat ends: the tab stays open with the new chat.
+        // A new epoch: the callbacks of the old session and its page can not act on the tab. A close that checks or asks
+        // about the old chat ends: the tab stays open with the new chat.
         guard apply(.restart) else { newSession.stop(); return }
         Trace.log("tab mode: \(old.pid) \(old.mode.rawValue) -> \(newSession.pid) \(newSession.mode.rawValue)")
         SpeechService.shared.cancel(in: webView, reason: "mode switch")
         signIn?.stop()
         signIn = nil
         signInNote = nil
-        closeBanner.isHidden = true
-        closeSpinner.stopAnimation(nil)
         old.onStateChange = nil
         old.onLog = nil
         old.stop()
@@ -192,7 +188,7 @@ final class ChatTab: NSObject {
         oldPage.stopLoading()
         oldPage.configuration.userContentController.removeScriptMessageHandler(forName: "zeusApp")
         let page = makeChatPage(mode: newSession.mode)
-        let index = view.arrangedSubviews.firstIndex(of: oldPage) ?? 1
+        let index = view.arrangedSubviews.firstIndex(of: oldPage) ?? 0
         view.removeArrangedSubview(oldPage)
         oldPage.removeFromSuperview()
         view.insertArrangedSubview(page, at: index)
@@ -249,7 +245,7 @@ final class ChatTab: NSObject {
 
     // MARK: Loading screen
 
-    /// The loading screen covers the chat page only: the close banner and the terminal panel stay usable.
+    /// The loading screen covers the chat page only: the terminal panel stays usable.
     /// It has the chat page's frame, so the globe's place in the chat page is also its place here.
     private func showLoader() {
         guard loader == nil else { return }
@@ -706,36 +702,59 @@ final class ChatTab: NSObject {
         Trace.log("keyboard: \(session.pid) \(target === webView ? "chat" : "terminal") (click)")
     }
 
-    /// Closes the tab at once when its session has ended, else after the safe-close check.
+    /// Cmd+W and the close button of the tab. The tab closes at once, unless Zeus still runs a task in it (`TabWork`):
+    /// then a question asks first, Close or Cancel, as Terminal asks before it closes a window with a running process.
+    /// Unsent text and a question of Claude Code outside a turn do not keep the tab open.
     func requestClose() {
-        if lifecycle.activity == .noSession { finishClose() } else { requestSafeClose() }
+        if lifecycle.activity == .noSession { finishClose(); return }
+        guard let id = lifecycle.requestClose() else { return }
+        checkTasks { [weak self] check in
+            guard let self, self.lifecycle.closeRuns(id) else { return }
+            guard !check.tasks.isEmpty else { self.finishClose(); return }
+            self.lifecycle.closeAsks(id)
+            Trace.log("close asks: \(self.session.pid) \(check.tasks.map(\.rawValue).joined(separator: ","))")
+            let question = TabWork.closeQuestion(tab: self.tabName.title, tasks: check.tasks)
+            let alert = NSAlert()
+            alert.messageText = question.title
+            alert.informativeText = question.text
+            alert.addButton(withTitle: "Close")
+            alert.addButton(withTitle: "Cancel")
+            self.host?.select(self)
+            self.onAsk?(alert, self.host?.window) { [weak self] response in
+                guard let self, self.lifecycle.closeRuns(id) else { return }
+                if response == .alertFirstButtonReturn {
+                    Trace.log("close confirmed: \(self.session.pid)")
+                    self.finishClose(claudePID: check.claudePID)
+                } else {
+                    self.lifecycle.cancelClose()
+                    Trace.log("close cancelled: \(self.session.pid)")
+                }
+            }
+        }
     }
 
-    /// The chat is the authority for work, draft text, attachments, and pending sends. The tab stays
-    /// open while the chat says it is not safe to close, until the user cancels or closes it anyway.
-    func requestSafeClose() {
-        guard let id = lifecycle.requestClose(now: Date()) else { return }
-        closeLabel.stringValue = "Checking the chat before the tab closes…"
-        closeAnywayButton.isHidden = true
-        setCancelTitle("Cancel close")
-        closeBanner.isHidden = false
-        closeSpinner.startAnimation(nil)
-        checkClose(id)
+    /// The tasks that run in the tab now, from the launcher state of its launch (`TabWork`). A tab without a chat URL
+    /// (Zeus starts, the start failed) runs none. Calls back on the main queue.
+    func checkTasks(completion: @escaping (TabWork.Check) -> Void) {
+        guard lifecycle.activity != .noSession, session.chatURL != nil else {
+            DispatchQueue.main.async { completion(.none) }
+            return
+        }
+        let launchID = session.launchID, chatURL = session.chatURL, mode = session.mode, pid = session.pid
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let state = LaunchControl.endpoint(launchID: launchID, chatURL: chatURL, mode: mode)
+                .flatMap { LaunchControl.request($0, ["op": "state"], timeout: TabWork.stateLimit) }
+            let check = TabWork.check(launcherState: state)
+            DispatchQueue.main.async {
+                if state == nil { Trace.log("tasks: \(pid) the launcher did not answer") }
+                self?.lastCheck = check
+                completion(check)
+            }
+        }
     }
 
-    @objc func cancelClose() {
-        lifecycle.cancelClose()
-        closeBanner.isHidden = true
-        closeSpinner.stopAnimation(nil)
-        Trace.log("close cancelled: \(session.pid)")
-    }
-
-    @objc func closeAnyway() {
-        Trace.log("close anyway: \(session.pid) \(lifecycle.close.reason ?? "-")")
-        finishClose()
-    }
-
-    /// Asks the chat once if the tab can close. Calls back with nil when it is safe, else with the reason.
+    /// Asks the chat once if the tab is safe to close, for a mode switch and an update (not for a close or a quit, which
+    /// ask only about tasks: `checkTasks`). Calls back with nil when it is safe, else with the reason.
     /// A chat that cannot answer within `closeCheckLimit` seconds (no window.zeusApp, an error, no reply) is "unavailable".
     /// A tab where Zeus starts or resumes has no chat page to ask: it answers "starting" (`TabLifecycle.Activity`).
     func closeState(completion: @escaping (String?) -> Void) {
@@ -761,41 +780,10 @@ final class ChatTab: NSObject {
         }
     }
 
-    /// How long the app waits for a chat that cannot answer before it offers to close anyway.
+    /// How long the app waits for a chat that cannot answer before its answer is "unavailable".
     static let closeCheckLimit = TabLifecycle.closeCheckLimit
 
-    /// One check of close request `id`; it asks again every 0.5 s until the tab closes or the request ends.
-    private func checkClose(_ id: Int) {
-        guard lifecycle.closeRuns(id) else { return }
-        closeState { [weak self] reason in
-            guard let self else { return }
-            switch self.lifecycle.closeAnswer(id: id, reason: reason, now: Date()) {
-            case .stale: return
-            case .close: self.finishClose(); return
-            case .wait: break
-            case let .show(reason):
-                self.closeLabel.stringValue = Self.closeMessage(for: reason)
-                self.setCancelTitle(reason == "unavailable" ? "Cancel" : "Cancel close")
-                self.closeAnywayButton.isHidden = false
-                Trace.log("close deferred: \(self.session.pid) \(reason)")
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.checkClose(id) }
-        }
-    }
-
-    /// The reasons of window.zeusApp.closeState() (zeus-editor docs/chat.md), in words.
-    static func closeMessage(for reason: String) -> String {
-        switch reason {
-        case "composer-draft": return "The message box has unsent text or files. Send or clear them, and the tab closes."
-        case "pending-message": return "A message is still on its way to Zeus. The tab closes when it arrives."
-        case "busy": return "Zeus is working. The tab closes when Zeus finishes."
-        case "starting": return "Zeus is starting. The tab closes when it is ready."
-        case "terminal-draft": return "The terminal has unsent text. Clear it (Cmd+J), and the tab closes."
-        default: return "Zeus cannot check if this chat is safe to close. Close anyway?"
-        }
-    }
-
-    /// The same reasons, for the quit question that lists the tabs.
+    /// The reasons of window.zeusApp.closeState() (zeus-editor docs/chat.md), in words, for the question of a mode switch.
     static func closeSummary(for reason: String) -> String {
         switch reason {
         case "composer-draft": return "the message box has unsent text or files"
@@ -807,64 +795,14 @@ final class ChatTab: NSObject {
         }
     }
 
-    private func setCancelTitle(_ title: String) {
-        cancelCloseButton.attributedTitle = Self.bannerTitle(title)
-    }
-
-    private static func bannerTitle(_ title: String) -> NSAttributedString {
-        NSAttributedString(string: title, attributes: [
-            .foregroundColor: Brand.nsLink, .font: NSFont(name: "PPObjectSans-Semibold", size: 13) ?? .boldSystemFont(ofSize: 13),
-        ])
-    }
-
-    private func makeCloseBanner() {
-        closeBanner.orientation = .horizontal
-        closeBanner.alignment = .centerY
-        closeBanner.spacing = 10
-        closeBanner.edgeInsets = NSEdgeInsets(top: 9, left: 16, bottom: 9, right: 16)
-        closeBanner.wantsLayer = true
-        closeBanner.layer?.backgroundColor = Brand.nsSurface.cgColor
-        closeSpinner.style = .spinning
-        closeSpinner.controlSize = .small
-        closeSpinner.appearance = NSAppearance(named: .darkAqua)
-        closeLabel.font = NSFont(name: "ObjectSans-Regular", size: 13) ?? .systemFont(ofSize: 13)
-        closeLabel.textColor = Brand.nsForeground
-        closeLabel.lineBreakMode = .byTruncatingTail
-        closeLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        for (button, title, action) in [(closeAnywayButton, "Close anyway", #selector(closeAnyway)),
-                                        (cancelCloseButton, "Cancel close", #selector(cancelClose))] {
-            button.isBordered = false
-            button.target = self
-            button.action = action
-            button.attributedTitle = Self.bannerTitle(title)
-        }
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(.init(1), for: .horizontal)
-        for view in [closeSpinner, closeLabel, spacer, closeAnywayButton, cancelCloseButton] {
-            closeBanner.addArrangedSubview(view)
-        }
-        let line = NSBox()
-        line.boxType = .custom
-        line.borderWidth = 0
-        line.fillColor = Brand.nsLine
-        line.translatesAutoresizingMaskIntoConstraints = false
-        closeBanner.addSubview(line)
-        NSLayoutConstraint.activate([
-            line.heightAnchor.constraint(equalToConstant: 1),
-            line.leadingAnchor.constraint(equalTo: closeBanner.leadingAnchor),
-            line.trailingAnchor.constraint(equalTo: closeBanner.trailingAnchor),
-            line.bottomAnchor.constraint(equalTo: closeBanner.bottomAnchor),
-        ])
-        closeBanner.isHidden = true
-    }
-
-    private func finishClose() {
+    /// `claudePID`: the Claude Code process of a task that the user chose to stop: it stops at once (`ZeusSession.stop`).
+    private func finishClose(claudePID: pid_t? = nil) {
         guard apply(.close) else { return }
         SpeechService.shared.cancel(in: webView, reason: "tab closed")
         signIn?.stop()
         signIn = nil
         terminal.detach()
-        session.stop()
+        session.stop(claudePID: claudePID)
         session.onStateChange = nil
         session.onLog = nil
         if !session.isAlive { SessionManager.shared.remove(session) }

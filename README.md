@@ -34,7 +34,8 @@ After that, click Zeus in the Dock. You do not need Terminal.
 The Zeus app runs the `zeus` command in a hidden terminal and shows the Zeus chat and the Zeus Editor in its own window.
 Each tab has its own Zeus session.
 Closing a tab, or quitting the app, stops that Zeus session, so no Claude Code session stays open in the background.
-While Zeus works, or while the chat has unsent text, the tab waits before it closes; the chat stays in the history.
+When Zeus still runs a task in a tab (a Claude turn or a background terminal task), the app asks first; the chat stays in the history.
+The red close button of the window quits the whole app, as Cmd+Q does; Cmd+W closes one tab.
 Running `zeus` in Terminal still works next to the app.
 
 The app is not on a public download page.
@@ -75,7 +76,7 @@ It does not change `~/Code/zeus` and its client folders, the Zeus settings in `~
   From the new version on, the app updates itself again.
 - When your app is already the newest version, the line tells you and opens it.
 - When the Zeus app is open, the line closes it as when you quit it.
-  When a tab has unsent text or Zeus is working, the app asks you first.
+  When Zeus still runs a task in a tab, the app asks you first.
   If you click **Cancel**, the app stays open, and after 2 minutes the line stops without a change.
 - The line keeps the old app until the new app has started.
   If the new app does not start, the line puts the old app back and opens it.

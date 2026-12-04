@@ -124,12 +124,12 @@ document.getElementById('send').onclick=async()=>{
 };
 </script></body></html>`;
 // With <state>/no-close-state at start, this session acts like an editor plugin older than the app: no window.zeusApp.
-// With <state>/hung-close-state at start, window.zeusApp.closeState() never answers.
+// With <state>/hung-launcher-state at start, the control socket never answers {op: "state"} (the task check of the app).
 // With <state>/no-chat-ready at start, the page never says "chat-ready", like a chat page without the globe: the app hands
 // over 2.5 s after the page has loaded.
 const chatReady = "requestAnimationFrame(()=>requestAnimationFrame(()=>window.webkit?.messageHandlers?.zeusApp?.postMessage('chat-ready')));";
+const hungLauncherState = fs.existsSync(`${state}/hung-launcher-state`);
 const template = (fs.existsSync(`${state}/no-close-state`) ? page.replace('window.zeusApp=', 'window.oldPlugin=')
-  : fs.existsSync(`${state}/hung-close-state`) ? page.replace('closeState:async()=>{', 'closeState:async()=>{await new Promise(r=>setTimeout(r,600000));')
   : page).replace(chatReady, fs.existsSync(`${state}/no-chat-ready`) ? '' : chatReady);
 // With <state>/long-turn at start, a turn of this session takes 60 s, longer than any check that waits on it.
 const turnMs = fs.existsSync(`${state}/long-turn`) ? 60000 : Number(process.env.ZEUS_SIM_TURN_MS||3000);
@@ -199,7 +199,19 @@ server.on('upgrade',(req,socket)=>{
 const stateDir = isolatedEU ? path.join(os.homedir(), '.zeus', 'eu', 'editor') : (process.env.ZEUS_EDITOR_STATE_DIR || path.join(os.homedir(), '.zeus-editor'));
 const launchRecord = path.join(stateDir, 'chat', 'launches', `${process.pid}.json`);
 const socketPath = path.join(os.tmpdir(), `zeus-sim-${process.pid}.sock`);
-const launcherState = () => ({running:true,starting:false,restarting:false,sessionId,status:busy?'busy':'idle',
+// Like Claude Code under the launcher: a process of its own (its ID is the launcher state's `pid`), which runs the
+// background shells of a turn. `!bg` and Enter in the terminal start one (`sleep 900`): the status is then `shell`, as
+// Claude Code reports a finished turn with a background shell. On SIGTERM it ends its shell and stops, as Claude Code does.
+const claudeScript = 'bg=""; trap \'sleep 900 & bg=$!; echo "$bg" > "$1"\' USR1; trap \'[ -n "$bg" ] && kill "$bg"; exit 0\' TERM HUP; while :; do sleep 1 & wait $!; done';
+const shellFile = `${state}/shell-${process.pid}`;
+let claude = null;
+import('node:child_process').then(({spawn}) => {
+ claude = spawn('/bin/sh', ['-c', claudeScript, 'claude', shellFile], {stdio: 'ignore'});
+ record('claude', claude.pid);
+});
+const shellRuns = () => { try { process.kill(Number(fs.readFileSync(shellFile, 'utf8')), 0); return true; } catch { return false; } };
+const launcherState = () => ({running:true,starting:false,restarting:false,sessionId,pid:claude?.pid ?? null,
+ status:busy?'busy':shellRuns()?'shell':'idle',
  input:{present:true,empty:terminalDraft==='',draft:terminalDraft},dialog:null,spinner:null,mode:null,pending:[],exit:null});
 const control = net.createServer((socket) => {
  let authed = false, buffer = '';
@@ -219,7 +231,7 @@ const control = net.createServer((socket) => {
    }
    // A state event between the replies, as the launcher sends them.
    socket.write(JSON.stringify({event:'state',state:launcherState()}) + '\n');
-   if (message.op === 'state') reply({ok:true,result:launcherState()});
+   if (message.op === 'state') { if (!hungLauncherState) reply({ok:true,result:launcherState()}); }
    else if (message.op === 'send') {
     // A message for Claude, as the chat sends it. The handover request of the app: EU Zeus writes the summary that
     // <state>/eu-summary.md holds into a new handover of the project in <state>/eu-summary-project.
@@ -263,9 +275,12 @@ process.stdin.on('data',data=>{
  record('input',data.toString('hex'));
  // Enter sends the terminal text; other keys add to it. A paste comes in its bracketed paste marks.
  const text=data.toString().replace(/\x1b\[20[01]~/g,'');
- for(const char of text){if(char==='\r')terminalDraft='';else if(char==='\x15')terminalDraft='';else terminalDraft+=char;}
+ for(const char of text){
+  if(char==='\r'){if(terminalDraft==='!bg'&&claude){claude.kill('SIGUSR1');record('background-shell');}terminalDraft='';}
+  else if(char==='\x15')terminalDraft='';else terminalDraft+=char;
+ }
 });
 // ZEUS_SIM_TURN_MS (ms): a turn takes that long (default 3 s).
 // ZEUS_SIM_STOP_DELAY (ms): zeus takes that long to stop, like Claude Code that ends a turn.
-const stop=signal=>{fs.writeFileSync(`${state}/zeus-stopped`,signal);record('stop',signal);server.close();control.close();fs.rmSync(launchRecord,{force:true});fs.rmSync(socketPath,{force:true});setTimeout(()=>process.exit(0),Number(process.env.ZEUS_SIM_STOP_DELAY||0));};
+const stop=signal=>{fs.writeFileSync(`${state}/zeus-stopped`,signal);record('stop',signal);claude?.kill('SIGTERM');server.close();control.close();fs.rmSync(launchRecord,{force:true});fs.rmSync(socketPath,{force:true});setTimeout(()=>process.exit(0),Number(process.env.ZEUS_SIM_STOP_DELAY||0));};
 process.on('SIGTERM',()=>stop('SIGTERM'));process.on('SIGHUP',()=>stop('SIGHUP'));

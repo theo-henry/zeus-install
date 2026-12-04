@@ -27,6 +27,10 @@ if [ "${1:-}" = "--vault" ]; then PART=vault; shift; fi
 if [ "${1:-}" = "--signin" ]; then PART=signin; shift; fi
 if [ "${1:-}" = "--quit" ]; then PART=quit; shift; fi
 SHOTS="${1:-}"
+# The simulated Mac has its own Claude Code folder in the temporary home folder. A CLAUDE_CONFIG_DIR of the shell that
+# runs the test (for example a Claude Code session) would point the simulated claude and the app at a real folder, and
+# make the simulated claude install the EU plugins instead of the Standard plugins.
+unset CLAUDE_CONFIG_DIR
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/zeus-sim.XXXXXX")"
 BIN="$WORK/bin"
@@ -180,6 +184,38 @@ newest_page_loaded() {
   local pid
   pid="$(grep -o "session [0-9]* started" "$TRACE" | tail -1 | awk '{print $2}')"
   [ -n "$pid" ] && wait_for "page loaded: http://127.0.0.1:[0-9]*/chat/$pid" "${1:-20}"
+}
+
+# sim_claude_pids: the simulated Claude Code process of each zeus session that started (payload/zeus.mjs).
+sim_claude_pids() { awk '$2 == "claude" { print $3 }' "$STATE/sessions" | tr '\n' ' '; }
+
+# newest_shell_file: the file with the background shell of the newest zeus session (payload/zeus.mjs, `!bg`).
+newest_shell_file() { echo "$STATE/shell-$(awk '$2 == "start" { print $1 }' "$STATE/sessions" | tail -1)"; }
+
+# wait_for_file <file> [seconds]: waits until the file is there.
+wait_for_file() {
+  local waited=0 limit="${2:-10}"
+  until [ -s "$1" ]; do
+    sleep 0.5
+    waited=$((waited + 1))
+    [ "$waited" -lt $((limit * 2)) ] || return 1
+  done
+}
+
+# wait_gone "<pid> ..." [seconds]: waits until none of these processes runs.
+wait_gone() {
+  local waited=0 limit="${2:-10}" pid alive
+  while :; do
+    alive=""
+    for pid in $1; do kill -0 "$pid" 2>/dev/null && alive="$alive $pid"; done
+    [ -z "$alive" ] && return 0
+    sleep 0.5
+    waited=$((waited + 1))
+    if [ "$waited" -ge $((limit * 2)) ]; then
+      echo "    (still running:$alive)"
+      return 1
+    fi
+  done
 }
 
 # wait_starts <count>: waits until that many simulated zeus sessions have started.
@@ -336,21 +372,13 @@ check "the chat page loads in the app window" 'wait_for "page loaded: http://127
 check "the first chat gets the globe hand-over" 'wait_for "hand-over: globe moves to" 10'
 check "zeus runs in ~/Code/zeus with --no-open" 'grep -q "\"--no-open\"" "$STATE/zeus-started" && grep -q "/Code/zeus\"" "$STATE/zeus-started"'
 shot 6-chat
-# A close with draft text must preserve the same WebView and PTY.
+# Unsent text is not a task (TabWork): the tab closes at once, without a question or a banner.
 act test-draft
 sleep 0.5
 act close-chat
-check "draft text defers tab close" 'wait_for "close deferred: .* composer-draft" 10'
-check "draft session is still running" '[ ! -f "$STATE/zeus-stopped" ]'
-shot 7-draft-close
-act test-cancel-close
-check "a pending close can be cancelled" 'wait_for "close cancelled:" 10'
-act test-clear
-sleep 1
-check "cancelled close keeps the tab alive" '[ ! -f "$STATE/zeus-stopped" ]'
-act close-chat
-check "clearing the draft completes the pending close" 'wait_for "state: ended" 20'
+check "a tab with unsent text and no task closes at once" 'wait_for "state: ended" 20 && ! grep -q "close asks" "$TRACE"'
 check "zeus got SIGTERM" '[ "$(cat "$STATE/zeus-stopped" 2>/dev/null)" = SIGTERM ]'
+check "its simulated Claude Code stops with it" 'wait_gone "$(sim_claude_pids)"'
 
 # New tabs must own different PTYs; terminal input must reach only the selected PTY.
 # Each simulated zeus takes 2.5 s to start (ZEUS_SIM_START_DELAY), and longer on a busy Mac: the checks wait for it.
@@ -610,58 +638,80 @@ for round in 1 2; do
   act test-full-screen
   check "after full screen ($round): the tabs start after the window buttons again" 'sleep 3 && layout_has "fullScreen=false firstTab=$normal_tab toolbar=-"'
 done
+# A running turn is a Claude task: Cmd+W asks first (Close or Cancel). Cancel keeps the tab and its turn.
 act test-draft
 sleep 0.3
 act test-send
 sleep 0.3
-act close-chat
-check "busy work defers tab close" 'wait_for "close deferred: .* busy" 10'
-shot 9-busy-close
-check "the chat turn completes before its PTY stops" 'wait_for "state: ended" 20 && sleep 4 && grep -q "reply Test chat turn" "$STATE/sessions"'
-check "closing one tab preserves the other PTY" '[ "$(grep -c " stop " "$STATE/sessions")" = 2 ]'
+act test-cmd-w
+check "Cmd+W on a tab with a running turn asks first, for a Claude task" 'wait_for "close asks: [0-9]* claude$" 10'
+shot 9-close-question
+sleep 0.5
+act test-alert:1
+check "Cancel keeps the tab" 'wait_for "close cancelled:" 10 && sleep 0.5 && [ "$(stops)" = 1 ]'
+check "the turn of the kept tab completes" 'sleep 4 && grep -q "reply Test chat turn" "$STATE/sessions"'
+act test-cmd-w
+check "after the turn, Cmd+W closes the idle tab at once" 'wait_stops 2 && [ "$(grep -c "close asks" "$TRACE")" = 1 ]'
+check "closing one tab preserves the other PTY" '[ "$(stops)" = 2 ]'
 act close-chat
 check "an idle tab closes its PTY" 'wait_stops 3 && [ "$(stops)" = 3 ]'
 
-# A chat that cannot answer the close check (an editor plugin older than the app) must not block the close forever.
+# A chat page that cannot answer the close check of the page (an editor plugin older than the app) closes at once:
+# the close asks only the launcher about tasks.
 touch "$STATE/no-close-state"
 act test-cmd-t
 check "a tab with an older editor plugin starts" 'wait_starts 4'
 rm -f "$STATE/no-close-state"
 check "its chat page opens" 'wait_count "state: running(" 4 20 && newest_page_loaded && sleep 1'
 act close-chat
-sleep 1.5
-check "an unanswered close check first waits and keeps the PTY" '! grep -q "close deferred: .* unavailable" "$TRACE" && [ "$(stops)" = 3 ]'
-check "an unanswered close check then offers Close anyway" 'wait_for "close deferred: .* unavailable" 10'
-shot 10-unavailable-close
-sleep 1
-check "the tab stays open until the user decides" '[ "$(stops)" = 3 ]'
-act test-close-anyway
-check "Close anyway closes the tab that cannot answer" 'wait_count "state: ended" 4 10 && [ "$(stops)" = 4 ]'
+check "a tab with an older editor plugin and no task closes at once" 'wait_count "state: ended" 4 10 && [ "$(stops)" = 4 ]'
 
-# Close anyway must also override a busy chat. Its turn is long, so that it is still busy after the screenshot.
+# Close stops a running turn and a background shell at once. The turn is long, so that it still runs then.
 touch "$STATE/long-turn"
 act test-cmd-t
-check "a new tab opens after Close anyway" 'wait_count "state: running(" 5 20 && newest_page_loaded && sleep 1'
+check "a new tab opens" 'wait_count "state: running(" 5 20 && newest_page_loaded && sleep 1'
 rm -f "$STATE/long-turn"
+act "test-terminal-type:!bg"$'\r'
+check "the tab starts a background shell" 'wait_for_file "$(newest_shell_file)" 10'
 act test-draft
 sleep 0.3
 act test-send
 sleep 0.3
-act close-chat
-check "busy work defers the close of the new tab" 'wait_count "close deferred: .* busy" 2 10'
-shot 11-busy-close-anyway
-act test-close-anyway
-check "Close anyway stops a busy tab before its turn ends" 'wait_count "state: ended" 5 10 && [ "$(stops)" = 5 ] && [ "$(grep -c " reply " "$STATE/sessions")" = 1 ]'
+act test-cmd-w
+# While a turn runs, Claude Code reports `busy` also with a background shell: the question names the Claude task.
+check "the close question names the Claude task" 'wait_for "close asks: [0-9]* claude$" 10'
+shot 11-close-tasks
+shell_pid="$(cat "$(newest_shell_file)")"
+sleep 0.5
+act test-alert:0
+check "Close stops the busy tab before its turn ends" 'wait_count "state: ended" 5 10 && [ "$(stops)" = 5 ] && [ "$(grep -c " reply " "$STATE/sessions")" = 1 ]'
+check "Close stops its Claude Code and its background shell at once" 'grep -q "stops its tasks" "$TRACE" && wait_gone "$shell_pid $(sim_claude_pids)" 3'
 
+# The red close button of the window quits the app: the quit question names the tab with a background shell only,
+# and Quit stops every session, shell, and Claude Code, and the app quits.
 act test-cmd-t
 wait_starts 6 && newest_page_loaded >/dev/null || true
+act "test-terminal-type:!bg"$'\r'
+check "a tab starts a background shell" 'wait_for_file "$(newest_shell_file)" 10'
+shell_pid="$(cat "$(newest_shell_file)")"
 act test-cmd-t
 wait_starts 7 && newest_page_loaded >/dev/null || true
-stop_app
+sleep 1
+act test-window-close-button
+check "the red close button asks to quit, for the terminal task of one tab only" 'wait_for "quit asks: [0-9]*=terminal$" 10'
+shot 11-red-button-quit-question
+sleep 0.5
+act test-alert:0
+waited=0
+while kill -0 "$APP_PID" 2>/dev/null && [ "$waited" -lt 20 ]; do sleep 0.5; waited=$((waited + 1)); done
+check "Quit quits the app at once" '! kill -0 "$APP_PID" 2>/dev/null && [ "$waited" -lt 8 ]'
+kill -0 "$APP_PID" 2>/dev/null && kill "$APP_PID"
+APP_PID=""
 check "quit stops every remaining PTY" '[ "$(stops)" = 7 ]'
+check "no background shell or Claude Code is left" 'wait_gone "$shell_pid $(sim_claude_pids)" 3'
 
 echo
-echo "Scenario 2: a cancelled logout, then a quit and a logout while one tab has a draft and one tab is busy"
+echo "Scenario 2: a cancelled logout, then a quit and a logout while one tab has a draft and one tab runs a turn"
 defaults write "$PREFS_DOMAIN" setupDone -bool true
 launch_app logout
 check "the app opens a chat at once after the setup" 'wait_for "page loaded: http://127.0.0.1" 30'
@@ -680,7 +730,8 @@ sleep 0.5
 act test-power-off
 check "a power-off warning alone stops nothing" 'wait_for "macOS powers off" 10 && sleep 1 && [ "$(stops)" = 7 ]'
 act quit
-check "a later quit still asks about the unsafe tabs" 'wait_for "quit deferred: " 10 && grep "quit deferred: " "$TRACE" | grep -q composer-draft && grep "quit deferred: " "$TRACE" | grep -q busy'
+check "a later quit asks about the tab with the running turn only, not about the draft" \
+  'wait_for "quit asks: " 10 && grep "quit asks: " "$TRACE" | tail -1 | grep -q "quit asks: [0-9]*=claude$"'
 shot 12-quit-question
 # A real logout: macOS first warns of the power off, then sends the quit event.
 logout_start=$(date +%s)
@@ -695,14 +746,14 @@ if [ -n "$SHOTS" ]; then cp "$TRACE" "$SHOTS/trace-logout.log"; fi
 check "a logout during the quit question ends the quit within 12 s (took $logout_time s)" '[ "$logout_time" -le 12 ]'
 check "the logout stops every PTY" '[ "$(stops)" = 9 ]'
 
-# A logout quit event while a user quit still waits for a close check that does not answer (up to 3 s), and zeus
-# takes 4 s to stop: the app asks nothing, also after the check ends.
-touch "$STATE/hung-close-state"
+# A logout quit event while a user quit still waits for a task check that the launcher does not answer (up to 2 s), and
+# zeus takes 4 s to stop: the app asks nothing, also after the check ends.
+touch "$STATE/hung-launcher-state"
 launch_app logout-event ZEUS_SIM_STOP_DELAY=4000
 check "the app opens a chat" 'wait_for "page loaded: http://127.0.0.1" 30'
-rm -f "$STATE/hung-close-state"
+rm -f "$STATE/hung-launcher-state"
 act quit
-sleep 1
+sleep 0.5
 logout_start=$(date +%s)
 "$BIN/logout" "$APP_PID"
 waited=0
@@ -712,7 +763,7 @@ kill -0 "$APP_PID" 2>/dev/null && kill "$APP_PID"
 APP_PID=""
 if [ -n "$SHOTS" ]; then cp "$TRACE" "$SHOTS/trace-logout-event.log"; fi
 check "the quit event of a logout ends the app within 12 s (took $logout_time s)" '[ "$logout_time" -le 12 ]'
-check "the quit event of a logout asks nothing" 'grep -q "quit by macOS" "$TRACE" && ! grep -q "quit deferred" "$TRACE"'
+check "the quit event of a logout asks nothing" 'grep -q "quit by macOS" "$TRACE" && ! grep -q "quit asks" "$TRACE"'
 check "the quit event of a logout stops the PTY" '[ "$(stops)" = 10 ]'
 
 echo
@@ -724,9 +775,13 @@ mkdir -p "$WORK/apps"
 ditto "$APP" "$WORK/apps/Zeus.app"
 DEV_EXE="$EXE"
 EXE="$WORK/apps/Zeus.app/Contents/MacOS/Zeus"
+touch "$STATE/long-turn"
 launch_app install-quit
 check "the app opens a chat" 'wait_for "page loaded: http://127.0.0.1" 30 && sleep 1'
+rm -f "$STATE/long-turn"
 act test-draft
+sleep 0.3
+act test-send
 sleep 0.5
 (
   export ZEUS_INSTALL_SOURCED=1
@@ -735,10 +790,9 @@ sleep 0.5
   quit_zeus_app "$WORK/apps"
 ) >"$WORK/install-quit/out" 2>&1 &
 QUIT_PID=$!
-check "the quit of the install line asks about the unsent text, as the app's own quit does" \
-  'wait_for "quit deferred: .*composer-draft" 10'
+check "the quit of the install line asks about the running turn, as the app's own quit does" \
+  'wait_for "quit asks: [0-9]*=claude$" 10'
 check "the app stays open and the install line waits while the app asks" 'sleep 2 && kill -0 "$APP_PID" && kill -0 "$QUIT_PID"'
-check "the unsent text stays in the chat" 'keyboard_has " chat message=\"Test chat turn\""'
 kill "$QUIT_PID" 2>/dev/null || true
 wait "$QUIT_PID" 2>/dev/null || true
 # A logout ends the quit question and the app.
@@ -805,7 +859,6 @@ check "closing the Zeus Editor window ends it" 'wait_for "speech: cancel e1 (win
 act 'test-speech-post:{"type":"speech-start","id":"s5","locale":"nl-NL"}'
 check "speech to text starts again after a cancel" 'wait_for "speech event: state s5 listening" 10'
 act close-chat
-act test-close-anyway
 check "closing the tab ends it" 'wait_for "speech: cancel s5 (tab closed)" 10 && ! grep -q "speech event: final s5" "$TRACE"'
 act test-clear
 sleep 0.5
