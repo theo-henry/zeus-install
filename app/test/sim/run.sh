@@ -589,10 +589,17 @@ shown="$(trace_count "terminal shown: ")"
 act test-show-terminal
 check "show-terminal opens a hidden terminal" 'wait_count "terminal shown: " $((shown + 1)) 10 && grep "terminal shown: " "$TRACE" | tail -1 | grep -q "visible=true"'
 check "show-terminal gives the keyboard to the terminal" 'keyboard_has " terminal message="'
+shot 8-show-terminal
 act test-show-terminal
 check "a second show-terminal keeps the terminal open" 'wait_count "terminal shown: " $((shown + 2)) 10 && grep "terminal shown: " "$TRACE" | tail -1 | grep -q "visible=true"'
 act test-show-terminal:background
 check "show-terminal from a tab that is not in view does not take the keyboard" 'wait_count "terminal shown: " $((shown + 3)) 10 && keyboard_has " terminal message="'
+# That tab shows its terminal, with the keyboard in it, when the user opens it.
+act test-next-tab
+check "the tab that asked for its terminal shows it with the keyboard when the user opens it" \
+  'bg="$(grep "terminal shown: " "$TRACE" | tail -1 | awk "{print \$4}")" && keyboard_has "test keyboard: $bg terminal message="'
+shot 8-show-terminal-background-tab
+act test-next-tab
 act test-terminal-input
 sleep 1
 # The simulated zeus reads its terminal in raw mode, as zeus does: Enter comes in as \r.
