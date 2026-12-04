@@ -53,6 +53,13 @@ PY
     'mode_bar_has "tabs=standard,eu" && mode_bar_has "mode=eu enabled=true access=- cost=- vault=-"'
   act test-store
   check "the EU chat page has the EU web data" 'wait_for "web data: eu persistent=.* default=false" 10'
+  # A first-start step that Zeus does not know: the EU chat page asks for its terminal, as the Standard page does.
+  act test-show-terminal
+  check "show-terminal from the EU chat page opens the terminal of the EU tab with the keyboard in it" \
+    'wait_for "terminal shown: $eu_pid visible=true" 10 && keyboard_has "test keyboard: $eu_pid terminal message="'
+  shot simple-2-eu-show-terminal
+  act test-cmd-j
+  check "Cmd+J hides the terminal of the EU tab again" 'wait_for "terminal visible: $eu_pid false" 10'
 
   # The EU cost after a reply.
   cat >"$STATE/euro-rate.xml" <<'XML'

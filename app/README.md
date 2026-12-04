@@ -137,6 +137,10 @@ A small native macOS app (Swift, AppKit, and SwiftUI) that starts Zeus without T
   In a tab that still shows its loading screen, Settings… opens when the chat page has loaded.
 - **Go to the chat.** When the consultant clicks **Go to the chat** in Zeus Editor, the chat page posts `"chat-focus"` to `window.webkit.messageHandlers.zeusApp`.
   The app then shows the tab of that chat, brings its window and the app to the front, and puts the keyboard in the chat page.
+- **Show the terminal.** When Claude Code shows a first-start step that Zeus does not know, the chat page posts `"show-terminal"` to `window.webkit.messageHandlers.zeusApp`.
+  The app then shows the terminal of that tab with the keyboard in it; a terminal that is already open stays open.
+  A tab that is not in view does not take the keyboard: it shows its terminal with the keyboard in it when the user opens the tab.
+  At document start, every Zeus page gets `window.zeusApp.terminal = {version: 1}`.
 - **Close a tab.** Cmd+W and the close button of a tab close one tab; the window closes with its last tab, and the app goes on.
   The tab closes at once, unless Zeus still runs a task in it (`Sources/Zeus/TabWork.swift`): a Claude task (a turn, also one that waits for a permission or a question, or a message on its way)
   or a terminal task (a shell that Claude Code runs in the background after its turn).
@@ -502,6 +506,7 @@ It presses the app's buttons through the debug test actions and checks the trace
    with the sound and the banner of the settings once per mark, and the first banner asks for the banner permission; a banner click selects its tab;
    the notification bridge answers with the settings, saves a subset, refuses values that are not valid, plays a preview, and with the notifications off no tab gets a mark;
    `"chat-focus"` from the chat page of a tab that is not selected shows that tab with the keyboard in its chat page; Cmd+J shows the terminal and its input reaches that session;
+   `"show-terminal"` opens a hidden terminal with the keyboard in it, keeps an open terminal open, and from a tab that is not in view does not take the keyboard;
    with the terminal open, a click in the chat box takes the keyboard, and a one-line and a multi-line paste go into the chat box, not into the terminal;
    after a click in the terminal, a paste reaches its session; a tab that shows again gives the keyboard back to the part that had it;
    in full screen, twice, the tabs start at the left edge and the bar of the title bar hides with the menu bar, and after full screen the tabs start after the window buttons again;

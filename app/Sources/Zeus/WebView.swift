@@ -38,13 +38,14 @@ final class WebViewHandler: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
 
     /// Runs at document start in every Zeus page: `window.zeusApp.speech` (speech to text, see `SpeechService`),
     /// `window.zeusApp.shortcuts` (the app action ids of the settings, see `ShortcutSettings`),
-    /// `window.zeusApp.update` (the app update of the settings, see `AppUpdate`), and
-    /// `window.zeusApp.notify` (the notification settings, see `TabNotifier`).
+    /// `window.zeusApp.update` (the app update of the settings, see `AppUpdate`),
+    /// `window.zeusApp.notify` (the notification settings, see `TabNotifier`), and
+    /// `window.zeusApp.terminal = {version: 1}` (the page can post "show-terminal" to open the terminal of its tab).
     /// A page that replaces `window.zeusApp` (for its close check) keeps them: the property gives back
     /// the page's object with them added.
     static let pageBridgeScript: WKUserScript = {
         let info: [String: Any] = ["speech": SpeechService.pageInfo, "shortcuts": ShortcutSettings.pageInfo, "update": AppUpdate.pageInfo,
-                                   "notify": TabNotifier.pageInfo]
+                                   "notify": TabNotifier.pageInfo, "terminal": ["version": 1]]
         let json = String(decoding: (try? JSONSerialization.data(withJSONObject: info, options: [.sortedKeys])) ?? Data("{}".utf8),
                           as: UTF8.self)
         return WKUserScript(source: """

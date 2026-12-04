@@ -386,6 +386,8 @@ final class ChatTab: NSObject {
         case "close": host?.close(self)
         // "Go to the chat" in Zeus Editor: the chat of this tab must come to the front with the keyboard in it.
         case "chat-focus": host?.bringToFront(self)
+        // A first-start step of Claude Code that Zeus does not know: the page asks for the terminal of this tab.
+        case "show-terminal": showTerminal()
         default: break
         }
     }
@@ -633,6 +635,15 @@ final class ChatTab: NSObject {
         if !terminal.webView.isHidden { terminal.focus() }
         else { view.window?.makeFirstResponder(webView) }
         Trace.log("terminal visible: \(session.pid) \(!terminal.webView.isHidden)")
+    }
+
+    /// Shows the terminal of this tab with the keyboard in it. A terminal that is already open stays open.
+    /// A tab that is not in view gets the keyboard in its terminal only when the user opens the tab.
+    func showTerminal() {
+        terminal.webView.isHidden = false
+        keyboardWasInTerminal = true
+        if host?.selectedTab === self { terminal.focus() }
+        Trace.log("terminal shown: \(session.pid) visible=\(!terminal.webView.isHidden)")
     }
 
     func testTerminalInput(_ text: String = "terminal-test\r") {
