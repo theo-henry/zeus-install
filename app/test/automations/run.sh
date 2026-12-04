@@ -199,6 +199,10 @@ before="$(calls)"
 tick 2026-12-18T07:40:00+01:00
 check "a broken rules file runs nothing and removes no run" '[ "$(calls)" = "$before" ] && [ "$(runs_of)" = 50 ]'
 check "a broken rules file keeps the LaunchAgent" '[ -f "$HOME_DIR/Library/LaunchAgents/io.github.theo-henry.zeus.automations.plist" ]'
+write_rules true 1
+before="$(calls)"
+tick 2026-12-18T08:00:00+01:00
+check "readable again: the time missed while it was broken runs as catch-up" '[ "$(calls)" = $((before + 1)) ] && [ "$(field "$(newest)" trigger)" = catch-up ] && [ "$(field "$(newest)" planned)" = 2026-12-18T07:30:00+01:00 ]'
 
 # The rule paused: the LaunchAgent goes, and the paused time never runs later.
 write_rules false 1

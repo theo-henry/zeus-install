@@ -70,7 +70,7 @@ All JSON files are written atomically (write to a temporary file in the same fol
   - `kpi-watch`: `{"knowledgeModel": "<key>", "kpis": ["<kpi id>", ...], "thresholds": {"<kpi id>": {"below": number|null, "above": number|null}}}`.
   - `prompt`: `{"prompt": "<text, at most 4000 characters>"}`.
 - Unknown fields are kept by zeus-editor and ignored by the app.
-- The app treats a file that does not parse, or a `version` other than 1, as unreadable: no run starts, and the runs and the LaunchAgent stay as they are; it never rewrites the file.
+- The app treats a file that does not parse, or a `version` other than 1, as unreadable: no run starts, and the scheduler state, the runs and the LaunchAgent stay as they are (a planned time that passes meanwhile runs as `catch-up` once the file can be read again); it never rewrites the file.
 - A single rule that is not valid is left out (it does not run), and its runs are kept.
 
 ## 3. Scheduler (zeus-install)

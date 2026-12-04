@@ -177,6 +177,11 @@ final class AutomationCenter {
         lastError = error
         stateLock.unlock()
         if errorChanged, error != nil { Trace.log("automations: \(parsed.errors.joined(separator: "; "))") }
+        // A file that can not be read keeps the state, Run now, the runs and the LaunchAgent as they are.
+        guard !parsed.unreadable else {
+            if inApp { sendStatus() }
+            return
+        }
         var state = loadState()
         recoverInterrupted(rules: parsed.rules, state: &state)
         let (due, next) = AutomationPlanner.plan(rules: parsed.rules, state: state, now: now)
