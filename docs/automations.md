@@ -82,6 +82,7 @@ All JSON files are written atomically (write to a temporary file in the same fol
 - The LaunchAgent tick does nothing while the Zeus app runs (the app ticks itself and sends the page events).
 - No run starts while an app update installs, or without a network: before each run the tick waits up to 60 seconds for a network path; without one, the runs left are due again at the next tick and nothing is recorded.
 - One run at a time: a tick runs due rules one after the other.
+  Before each run, the tick reads `automations.json` again: a rule that is gone, paused, or at a new `revision` since the tick planned it does not run ("Run now" runs while the rule is in the file).
 - Due: a rule is due when its next planned time is at or before now.
   After a run starts, the next planned time moves to the first planned time after now.
   The planned times that passed between the first missed one and now are counted in `missed` (0 when on time).
@@ -90,7 +91,7 @@ All JSON files are written atomically (write to a temporary file in the same fol
 - A local time that happens twice runs once (the earlier); a local time that does not exist runs at the first valid minute after it.
 - Timeout: a run that takes longer than 30 minutes of awake time is stopped (SIGTERM to its process tree, then SIGKILL after 10 seconds) and recorded as `failed` with reason `timeout`.
 - A run that the app quit during, or that a crash or a power loss cut, is recorded as `failed` (reason `the Zeus app quit during the run` or `interrupted`), and its planned time is due again: the next tick (the LaunchAgent, or the next app start) runs it again as `catch-up`.
-- An isolated-EU rule (section 10) waits while the EU vault is locked: nothing is recorded, and it runs at the first tick after the consultant opens an EU chat.
+- An isolated-EU rule (section 10) waits while the EU vault is locked: nothing is recorded, and it runs at the first tick after the consultant opens an EU chat ("Run now" too).
 - Retention: the app keeps the newest 50 runs per rule and deletes the folders of older runs and of rules that are no longer in `automations.json`.
 - LaunchAgent `~/Library/LaunchAgents/io.github.theo-henry.zeus.automations.plist`, label `io.github.theo-henry.zeus.automations`:
   `ProgramArguments` = the app binary and `--automations-tick`, `RunAtLoad` true (runs at login), `StartInterval` 300 (launchd runs a missed interval once after wake), `ProcessType` `Background`, `LowPriorityIO` true.
@@ -122,12 +123,13 @@ All JSON files are written atomically (write to a temporary file in the same fol
 }
 ```
 
-- `trigger`: `schedule` (on time, within 10 minutes of `planned`), `catch-up` (later than that, such as after the laptop was off) or `manual` ("Run now").
+- `trigger`: `schedule` (`started` within 10 minutes of `planned`), `catch-up` (later than that, such as after the laptop was off or after a long run of another rule) or `manual` ("Run now", whose `planned` is its `started`).
 - `state`: `running`, then one of `done`, `failed`, `skipped`.
   `skipped` means the run needs the consultant first (exit code 11) or Claude usage is used up (exit code 12).
 - `reason`: one line in plain English for `failed` and `skipped`, from the last non-empty stderr line of `zeus run`, or `timeout`, `interrupted`, `the Zeus app quit during the run`, or `Zeus wrote no result.` (exit 0 without a valid `result.json`).
 - A record left `running` by a crash or a power loss is set to `failed` with reason `interrupted` at the next tick.
 - Banners: `notify` decides (section 2), and the app's notification settings must have notifications and banners on; the banner title is the rule `name`, the body is `summary` for a done run, `Skipped: <reason>` or `Failed: <reason>`.
+  For an isolated-EU rule and for a rule whose project is protected (section 10), the body is a fixed text with no `summary` and no `reason`: `Run finished - needs attention`, `Run finished`, `Run skipped - open Zeus for details` or `Run failed - open Zeus for details`.
   A newer banner of a rule replaces its older one.
 
 ## 5. Headless run: `zeus run` (zeus-editor)
@@ -190,7 +192,7 @@ Same transport as `docs/notification-bridge.md` in zeus-install: only the main f
 | `automations-changed` | none | Reads `automations.json` again now (it also watches the file), updates the LaunchAgent, and answers with `automations-status` |
 | `automation-run-now` | `automation` | Starts a run with trigger `manual` (after any run in progress), then sends `automation-run-started` |
 | `automation-open-chat` | `automation`, `run` | Opens a new chat tab as in section 6 |
-| `automations-status` | none | Answers with `automations-status` |
+| `automations-status` | none | Answers with `automations-status` at once, also during a run |
 
 - App to page: the app calls `window.zeusAutomations?.onEvent?.(event)` in the main frame of every chat page:
 
@@ -199,9 +201,10 @@ Same transport as `docs/notification-bridge.md` in zeus-install: only the main f
 | `automations-status` | `agent` (`true` when the LaunchAgent is installed), `running` (`{automation, run}` or `null`), `error` (string or absent: the last read error of `automations.json`) |
 | `automation-run-started` | `automation`, `run` |
 | `automation-run-ended` | `automation`, `run`, `state` (`done`, `failed`, `skipped`) |
-| `automation-show` | `automation`, `run`: the consultant clicked a banner; the page opens the results page at that run |
+| `automation-show` | `automation`, `run`: the consultant clicked a banner; the page opens the results page at that run; for an isolated-EU rule only an EU chat page gets it |
 
 - For `automation-show`, the app brings the front chat tab forward and sends the event to it; with no chat tab open, it opens a new Standard chat tab and sends the event after the page sent `chat-ready`.
+  For a run of an isolated-EU rule (or of a rule that is no longer in `automations.json` while the EU profile isolates), the app sends it only to an EU chat tab: the front one, else an open EU tab, else a new EU chat (Touch ID opens the vault first); never to a Standard tab, and it never opens a Standard chat for it.
 - Pages ignore event types and fields that they do not know.
 
 ## 8. Read marks: `<support>/automation-seen.json` (zeus-editor)
@@ -225,4 +228,8 @@ When `ZEUS_AUTOMATION=1`:
 
 - Results, run records and snapshots stay on the Mac; nothing is sent to email, Slack or any cloud in this version.
 - A protected project (Client names) runs through the same privacy proxy as a chat; a run never starts without it.
+- macOS banners are stored outside the EU vault and can show on the lock screen: the banner of an isolated-EU rule or of a protected project has a fixed body with no result text (section 4).
+  The app reads protection from the Zeus Editor privacy store, `~/.zeus-privacy/` (or `ZEUS_PRIVACY_HOME`), one `<workspace hash>.json` per workspace: a project is protected when a file has `projects.<project-id>.enabled` set to `true`.
+  When that folder exists and a `.json` file in it cannot be read or parsed, every project counts as protected.
+  The app reads only that field and never logs, keeps or sends any other content of these files.
 - An `eu` rule runs only in EU mode; an isolated-EU rule (`isolation: true` in the EU profile) writes its results under `~/.zeus/eu/automation-runs/` in place of `<support>/automation-runs/`, and waits while the vault is locked (section 3).

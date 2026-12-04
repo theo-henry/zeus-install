@@ -65,7 +65,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         TabNotifier.shared.start()
         // Before a banner click of an automation run that started the app can come in.
         AutomationCenter.shared.chatPages = { [weak self] in self?.chatPages ?? [] }
-        AutomationCenter.shared.showRun = { [weak self] automation, run in self?.showAutomationRun(automation: automation, run: run) }
+        AutomationCenter.shared.showRun = { [weak self] automation, run, euOnly in
+            self?.showAutomationRun(automation: automation, run: run, euOnly: euOnly)
+        }
         AutomationCenter.shared.openChat = { [weak self] rule, project, draft in
             self?.openAutomationChat(mode: rule.mode == .eu ? .eu : .standard, project: project, draft: draft)
         }
@@ -132,7 +134,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         AutomationCenter.shared.startInApp()
         if let pending = pendingAutomationShow {
             pendingAutomationShow = nil
-            showAutomationRun(automation: pending.automation, run: pending.run)
+            showAutomationRun(automation: pending.automation, run: pending.run, euOnly: pending.euOnly)
         }
         // The dictation model downloads and loads in the background, after the first window opens, so that Zeus opens
         // as fast as without it. The first setup shows the download at once.
@@ -351,14 +353,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     @objc func newStandardChat(_ sender: Any?) { newChat(mode: .standard) }
     @objc func newEUChat(_ sender: Any?) { newChat(mode: .eu) }
 
-    /// A new tab of this mode. An EU tab starts only while the EU vault is open: Touch ID opens it first.
-    func newChat(mode: ZeusMode) {
+    /// A new tab of this mode. An EU tab starts only while the EU vault is open: Touch ID opens it first. `opened` gets
+    /// the new tab; with it, an EU tab that can not start opens no Standard tab in its place.
+    func newChat(mode: ZeusMode, opened: ((ChatTab) -> Void)? = nil) {
         guard !lifecycle.app.blocksSessions, !openingEU else { return }
         if mode == .eu {
+            let standardFallback = opened == nil && chatTabs.isEmpty
             let missing = EUSetup.missing()
-            if !missing.isEmpty { askForEUSetup(missing, standardFallback: chatTabs.isEmpty); return }
+            if !missing.isEmpty { askForEUSetup(missing, standardFallback: standardFallback); return }
             if !EUProfile.sessionsCanStart {
-                openEU(standardFallback: chatTabs.isEmpty) { [weak self] ready in if ready { self?.newChat(mode: .eu) } }
+                openEU(standardFallback: standardFallback) { [weak self] ready in if ready { self?.newChat(mode: .eu, opened: opened) } }
                 return
             }
         }
@@ -366,6 +370,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             let session = try SessionManager.shared.start(mode: mode)
             Trace.log("session \(session.pid) started (\(session.mode.rawValue))")
             show(session)
+            if let opened, let tab = chatTabs.first(where: { $0.session === session }) { opened(tab) }
         } catch {
             Trace.log("session not started: \(error.localizedDescription)")
             let alert = NSAlert()
@@ -431,23 +436,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     // MARK: Automations
 
     /// A banner click of an automation run before Zeus started (the update check at launch): shown after the start.
-    private var pendingAutomationShow: (automation: String, run: String)?
+    private var pendingAutomationShow: (automation: String, run: String, euOnly: Bool)?
 
     /// A banner click of an automation run: the front chat tab opens the results page at that run; with no chat tab, a
-    /// new Standard chat does.
-    private func showAutomationRun(automation: String, run: String) {
+    /// new Standard chat does. The run of an isolated EU rule (`euOnly`) goes only to an EU tab: the front one, or a new
+    /// EU chat.
+    private func showAutomationRun(automation: String, run: String, euOnly: Bool) {
         guard case .running = lifecycle.app, !lifecycle.app.blocksSessions else {
-            pendingAutomationShow = (automation, run)
+            pendingAutomationShow = (automation, run, euOnly)
             return
         }
-        Trace.log("automations: show run \(run)")
-        if let tab = keyChatTab ?? chatWindows.last?.selectedTab, let host = tab.host {
+        Trace.log("automations: show run \(run)\(euOnly ? " (EU)" : "")")
+        let front = keyChatTab ?? chatWindows.last?.selectedTab
+        let target = euOnly ? (front?.mode == .eu ? front : chatTabs.last(where: { $0.mode == .eu && $0.host != nil })) : front
+        if let tab = target, let host = tab.host {
             host.bringToFront(tab)
             tab.showAutomationRun(automation: automation, run: run)
             return
         }
-        newChat(mode: .standard)
-        chatTabs.last?.showAutomationRun(automation: automation, run: run)
+        newChat(mode: euOnly ? .eu : .standard) { tab in tab.showAutomationRun(automation: automation, run: run) }
     }
 
     /// "Continue in a new chat" of a run: a new tab in the rule's mode and project, with the result in its message box.

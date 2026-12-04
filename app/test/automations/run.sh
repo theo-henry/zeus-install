@@ -38,7 +38,7 @@ CALLS="$WORK/calls.log"
 : >"$CALLS"
 
 # The fake `zeus run`: records its arguments and the folder it runs in, then acts as $WORK/fake-mode says:
-# ok | attention | exit:<code>:<words on stderr> | sleep | noresult
+# ok | attention | exit:<code>:<words on stderr> | sleep | noresult | pause-others (ok, and pauses every other rule)
 cat >"$WORK/zeus" <<'FAKE'
 #!/bin/bash
 work="$(dirname "$0")"
@@ -53,9 +53,15 @@ done
 folder="$HOME/Library/Application Support/Zeus/automation-runs/$automation/$run"
 mode="$(cat "$work/fake-mode" 2>/dev/null || echo ok)"
 case "$mode" in
-  ok|attention)
+  ok|attention|pause-others)
     printf '# Result\nAll good.\n' >"$folder/result.md"
-    printf '{"version":1,"status":"%s","summary":"Summary of %s","sessionId":"s","values":{}}\n' "$mode" "$run" >"$folder/result.json"
+    status=ok
+    [ "$mode" = attention ] && status=attention
+    printf '{"version":1,"status":"%s","summary":"Summary of %s","sessionId":"s","values":{}}\n' "$status" "$run" >"$folder/result.json"
+    if [ "$mode" = pause-others ]; then
+      rules="$HOME/Library/Application Support/Zeus/automations.json"
+      sed "/\"id\":\"$automation\"/!s/\"enabled\":true/\"enabled\":false/" "$rules" >"$rules.new" && mv "$rules.new" "$rules"
+    fi
     exit 0 ;;
   noresult) exit 0 ;;
   sleep) sleep 30; exit 0 ;;
@@ -214,6 +220,39 @@ tick 2026-12-22T10:10:00+01:00
 tick 2026-12-22T11:01:00+01:00
 check "an EU rule runs with --eu" 'grep -q "run --automation a-0e0beef1 .* --eu$" "$CALLS"'
 check "notify=never shows no banner" '! grep -q "automation banner EU KPI" "$TRACE"'
+
+# Two rules due at 07:30; the first run pauses the other rule in Settings: the paused rule does not run in that tick.
+second=',{"id":"a-0222beef","name":"Second","type":"job-health","project":"demo-o2c","mode":"standard","enabled":true,"revision":1,"createdAt":"2026-12-22T12:00:00+01:00","notify":"never","settings":{},"schedule":{"kind":"daily","times":["07:30"],"timeZone":"Europe/Madrid"}}'
+write_rules true 2 problems "$second"
+tick 2026-12-23T07:00:00+01:00
+echo pause-others >"$WORK/fake-mode"
+before="$(calls)"
+tick 2026-12-23T07:31:00+01:00
+check "a rule paused during an earlier run of the tick does not run" '[ "$(calls)" = $((before + 1)) ] && grep -q "changed during the tick: its run does not start" "$TRACE"'
+
+# Banners of a protected project (Client names) have no result text; a privacy file that can not be read protects all.
+write_rules true 3 always
+echo attention >"$WORK/fake-mode"
+tick 2026-12-23T08:00:00+01:00
+mkdir -p "$HOME_DIR/.zeus-privacy"
+echo '{"version":2,"projects":{"demo-o2c":{"enabled":true,"names":["Client A"]}}}' >"$HOME_DIR/.zeus-privacy/w1.json"
+tick 2026-12-24T07:31:00+01:00
+check "a protected project: the banner has a fixed body" 'grep -q "automation banner Morning job health | Run finished - needs attention$" "$TRACE" && ! grep -q "Client A" "$TRACE"'
+echo '{"version":2,"projects":{"demo-o2c":{"enabled":false}}}' >"$HOME_DIR/.zeus-privacy/w1.json"
+echo '{}' >"$HOME_DIR/.zeus-privacy/w2.json"
+chmod 000 "$HOME_DIR/.zeus-privacy/w2.json"
+echo "exit:1:Celonis said no for Client A." >"$WORK/fake-mode"
+tick 2026-12-25T07:31:00+01:00
+check "a privacy file that can not be read: the banner has a fixed body" 'grep -q "automation banner Morning job health | Run failed - open Zeus for details$" "$TRACE" && ! grep -q "automation banner .*Client A" "$TRACE"'
+rm -rf "$HOME_DIR/.zeus-privacy"
+echo ok >"$WORK/fake-mode"
+tick 2026-12-28T07:31:00+01:00
+check "an unprotected Standard project keeps the summary in the banner" 'grep -q "automation banner Morning job health | Summary of $(newest)$" "$TRACE"'
+
+# The LaunchAgent's own tick ends at its bootout (launchd stops it): the plist is already gone then.
+write_rules false 3
+tick 2026-12-28T08:00:00+01:00 ZEUS_APP_TEST_LAUNCHCTL=self-kill
+check "no rule on: the LaunchAgent's own tick removes the plist before it ends" '[ ! -f "$HOME_DIR/Library/LaunchAgents/io.github.theo-henry.zeus.automations.plist" ]'
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures failed"

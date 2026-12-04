@@ -1193,13 +1193,18 @@ check "the app opens a chat" 'wait_for "page loaded: http://127.0.0.1" 30 && sle
 # and the banner click. The fake `zeus run` (payload/zeus.mjs) writes a result that needs attention.
 check "every Zeus page has window.zeusApp.automations" 'notify_page | grep -q "\"automations\":{\"version\":1}"'
 AUTOMATION_RUNS="$SANDBOX/Library/Application Support/Zeus/automation-runs/a-5170abcd"
-# automation_event <field=value>...: the chat page of the last tab got an automation event with these fields.
+# automation_event <field=value>...: the chat page of the last tab got an automation event with these fields
+# (a.b is field b of field a).
 automation_event() {
   notify_page | python3 -c '
 import json, sys
 page = json.load(sys.stdin)
 wanted = dict(arg.split("=", 1) for arg in sys.argv[1:])
-sys.exit(0 if any(all(str(e.get(k)) == v for k, v in wanted.items()) for e in page.get("automationEvents") or []) else 1)' "$@"
+def value(e, key):
+    for part in key.split("."):
+        e = e.get(part) if isinstance(e, dict) else None
+    return str(e)
+sys.exit(0 if any(all(value(e, k) == v for k, v in wanted.items()) for e in page.get("automationEvents") or []) else 1)' "$@"
 }
 write_automation() { # enabled
   cat >"$SANDBOX/Library/Application Support/Zeus/automations.json" <<JSON
@@ -1211,9 +1216,16 @@ JSON
 write_automation true
 act 'test-post:{"type":"automations-changed"}'
 check "a turned-on rule installs the LaunchAgent" 'wait_for "launchctl bootstrap gui/" 10'
+touch "$STATE/automation-run-hold"
 act 'test-post:{"type":"automation-run-now","automation":"a-5170abcd"}'
+check "Run now starts zeus run for the rule" \
+  'wait_for "automations: run r-.* of a-5170abcd (manual, missed 0)" 15 && for _ in $(seq 100); do grep -q a-5170abcd "$STATE/automation-runs" 2>/dev/null && break; sleep 0.1; done'
+act 'test-post:{"type":"automations-status"}'
+check "automations-status during a run names the run in progress" \
+  'sleep 1 && automation_event type=automations-status running.automation=a-5170abcd'
+rm -f "$STATE/automation-run-hold"
 check "Run now runs zeus run for the rule in the workspace" \
-  'wait_for "automations: run r-.* of a-5170abcd (manual, missed 0)" 15 && wait_for "automations: run r-.* done exit=0" 30 && grep -q "\"run\",\"--automation\",\"a-5170abcd\"" "$STATE/automation-runs"'
+  'wait_for "automations: run r-.* done exit=0" 30 && grep -q "\"run\",\"--automation\",\"a-5170abcd\"" "$STATE/automation-runs"'
 check "the run needs attention: a banner with its summary" 'wait_for "notify: automation banner Sim job health | 2 data jobs failed" 5'
 check "the pages get the run-started and run-ended events" \
   'sleep 1 && automation_event type=automation-run-started automation=a-5170abcd && automation_event type=automation-run-ended state=done'

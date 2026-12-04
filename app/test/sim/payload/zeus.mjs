@@ -10,6 +10,8 @@ if (process.argv[2] === 'run') {
  const arg = (name) => process.argv[process.argv.indexOf(name) + 1];
  const folder = path.join(os.homedir(), 'Library', 'Application Support', 'Zeus', 'automation-runs', arg('--automation'), arg('--run'));
  fs.appendFileSync(`${process.env.ZEUS_SIM_STATE}/automation-runs`, JSON.stringify({args: process.argv.slice(2), cwd: process.cwd()}) + '\n');
+ // The test holds the run while this file exists.
+ while (fs.existsSync(`${process.env.ZEUS_SIM_STATE}/automation-run-hold`)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
  fs.writeFileSync(path.join(folder, 'result.md'), '# Job health\nTwo data jobs failed.\n');
  fs.writeFileSync(path.join(folder, 'result.json'), JSON.stringify({version: 1, status: 'attention', summary: '2 data jobs failed', sessionId: 's', values: {}}));
  process.exit(0);

@@ -35,7 +35,7 @@ final class AutomationCenter {
         static var euRuns: String { EUVault.mountPoint + "/automation-runs" }
 
         static func runs(for rule: AutomationRule) -> String {
-            rule.mode == .eu && EUProfile.isolated ? euRuns : runs
+            rule.isolatedEU ? euRuns : runs
         }
     }
 
@@ -43,14 +43,14 @@ final class AutomationCenter {
     var chatPages: (() -> [WKWebView])?
     /// Main queue: a new chat in a project, filled with a result (`automation-open-chat`).
     var openChat: ((AutomationRule, String, String) -> Void)?
-    /// Main queue: a banner click (`automation-show`).
-    var showRun: ((String, String) -> Void)?
+    /// Main queue: a banner click (`automation-show`); true when only an EU tab may show the run.
+    var showRun: ((String, String, Bool) -> Void)?
 
     private let queue = DispatchQueue(label: "zeus.automations", qos: .utility)
     private let stateLock = NSLock()
     private var blocked = true
     private var manual: [String] = []
-    private var current: (rule: String, run: String, process: Process, folder: String, planned: Date)?
+    private var current: (rule: String, run: String, process: Process)?
     private var stopping = false
     private var started = false
     private var timer: Timer?
@@ -170,12 +170,13 @@ final class AutomationCenter {
         }
         defer { flock(lockFile, LOCK_UN) }
 
-        let parsed = AutomationRules.parse(FileManager.default.contents(atPath: Folder.rules))
+        let parsed = Self.readRules()
         let error = parsed.errors.first
-        if error != lastError {
-            lastError = error
-            if error != nil { Trace.log("automations: \(parsed.errors.joined(separator: "; "))") }
-        }
+        stateLock.lock()
+        let errorChanged = error != lastError
+        lastError = error
+        stateLock.unlock()
+        if errorChanged, error != nil { Trace.log("automations: \(parsed.errors.joined(separator: "; "))") }
         var state = loadState()
         recoverInterrupted(rules: parsed.rules, state: &state)
         let (due, next) = AutomationPlanner.plan(rules: parsed.rules, state: state, now: now)
@@ -186,72 +187,94 @@ final class AutomationCenter {
         let wanted = manual
         manual = []
         stateLock.unlock()
-        var runs = due.map { ($0, AutomationPlanner.trigger(planned: $0.planned, started: now)) }
+        var runs = due.map { (item: $0, manual: false) }
         for id in wanted {
             guard let rule = parsed.rules.first(where: { $0.id == id }) else { continue }
-            runs.append((AutomationDue(rule: rule, planned: now, missed: 0), "manual"))
+            runs.append((AutomationDue(rule: rule, planned: now, missed: 0), true))
         }
 
-        for (index, (item, trigger)) in runs.enumerated() {
+        var latest = parsed
+        for (index, entry) in runs.enumerated() {
             stateLock.lock()
             let halt = stopping || blocked
             stateLock.unlock()
-            if halt || !waitForNetwork() {
+            var wait: String? = halt ? "app busy" : waitForNetwork() ? nil : "no network"
+            if wait == nil {
+                // A run of an earlier rule can take long: the rule must still be as it was planned.
+                latest = Self.readRules()
+                if latest.unreadable { wait = "rules file not readable" }
+            }
+            if let wait {
                 // Not now: each run left is due again at the next tick (Run now too), and nothing is recorded.
-                for (left, leftTrigger) in runs[index...] {
-                    if leftTrigger == "manual" {
-                        stateLock.lock()
-                        if !manual.contains(left.rule.id) { manual.append(left.rule.id) }
-                        stateLock.unlock()
-                    } else {
-                        AutomationPlanner.again(left.planned, rule: left.rule.id, in: &state)
-                    }
-                }
+                for left in runs[index...] { requeue(left.item, manual: left.manual, state: &state) }
                 saveState(state)
-                Trace.log("automations: \(runs.count - index) runs wait for the next tick (\(halt ? "app busy" : "no network"))")
+                Trace.log("automations: \(runs.count - index) runs wait for the next tick (\(wait))")
                 break
             }
-            if !run(item, trigger: trigger, state: &state) { saveState(state) }
+            guard let rule = latest.rules.first(where: { $0.id == entry.item.rule.id }),
+                  entry.manual || (rule.enabled && rule.revision == entry.item.rule.revision) else {
+                Trace.log("automations: \(entry.item.rule.id) changed during the tick: its run does not start")
+                continue
+            }
+            let item = AutomationDue(rule: rule, planned: entry.item.planned, missed: entry.item.missed)
+            run(item, manual: entry.manual, state: &state)
+            saveState(state)
         }
         // A file that can not be read keeps the runs and the LaunchAgent as they are.
-        if !parsed.unreadable {
-            prune(parsed)
-            AutomationAgent.sync(needed: parsed.rules.contains(where: \.enabled))
+        if !latest.unreadable {
+            prune(latest)
+            AutomationAgent.sync(needed: latest.rules.contains(where: \.enabled))
         }
         if inApp { sendStatus() }
     }
 
-    /// Runs one rule and records it. Returns false when the app quit during the run (its planned time is due again).
-    private func run(_ item: AutomationDue, trigger: String, state: inout AutomationState) -> Bool {
+    private static func readRules() -> AutomationRules {
+        AutomationRules.parse(FileManager.default.contents(atPath: Folder.rules))
+    }
+
+    /// A run that does not start now starts at the next tick: Run now goes back into its queue, a planned time is due again.
+    private func requeue(_ item: AutomationDue, manual isManual: Bool, state: inout AutomationState) {
+        if isManual {
+            stateLock.lock()
+            if !manual.contains(item.rule.id) { manual.append(item.rule.id) }
+            stateLock.unlock()
+        } else {
+            AutomationPlanner.again(item.planned, rule: item.rule.id, in: &state)
+        }
+    }
+
+    /// Runs one rule and records it. A run that waits for the EU vault, or that the app quit during, is due again in `state`.
+    private func run(_ item: AutomationDue, manual isManual: Bool, state: inout AutomationState) {
         let rule = item.rule
-        let started = now
-        let runID = AutomationPlanner.runID(started: started)
-        let root = Folder.runs(for: rule)
-        let folder = root + "/" + rule.id + "/" + runID
-        var record = AutomationRunRecord(id: runID, automation: rule.id, revision: rule.revision, trigger: trigger,
-                                         planned: item.planned, started: started, missed: item.missed)
-        if rule.mode == .eu, EUProfile.isolated, !EUVault.isOpen {
+        if rule.isolatedEU, !EUVault.isOpen {
             // The data and the results of an isolated EU rule are in the EU vault, which only the app opens (Touch ID).
             // The run waits, and starts at the first tick after the consultant opens an EU chat.
             Trace.log("automations: \(rule.id) waits for the EU vault")
-            if trigger != "manual" { AutomationPlanner.again(item.planned, rule: rule.id, in: &state) }
-            return true
+            requeue(item, manual: isManual, state: &state)
+            return
         }
+        let started = now
+        let planned = isManual ? started : item.planned
+        let trigger = isManual ? "manual" : AutomationPlanner.trigger(planned: planned, started: started)
+        let runID = AutomationPlanner.runID(started: started)
+        let folder = Folder.runs(for: rule) + "/" + rule.id + "/" + runID
+        var record = AutomationRunRecord(id: runID, automation: rule.id, revision: rule.revision, trigger: trigger,
+                                         planned: planned, started: started, missed: item.missed)
         do {
             try Self.makeFolder(folder)
         } catch {
             Trace.log("automations: \(rule.id) no run folder: \(error.localizedDescription)")
-            return true
+            return
         }
         record.write(to: folder)
         stateLock.lock()
         let quitting = stopping
         stateLock.unlock()
-        if quitting { return false }
+        if quitting { return }
         send(["type": "automation-run-started", "automation": rule.id, "run": runID])
         Trace.log("automations: run \(runID) of \(rule.id) (\(trigger), missed \(item.missed))")
 
-        var arguments = ["run", "--automation", rule.id, "--run", runID, "--planned", AutomationTime.text(item.planned),
+        var arguments = ["run", "--automation", rule.id, "--run", runID, "--planned", AutomationTime.text(planned),
                          "--missed", String(item.missed), "--since", AutomationTime.text(since(rule))]
         if rule.mode == .eu { arguments.append("--eu") }
         var executable = Paths.zeusCommand
@@ -264,7 +287,7 @@ final class AutomationCenter {
                 record.finish(state: "failed", exitCode: nil, reason: error.localizedDescription, at: now)
                 record.write(to: folder)
                 notifyEnded(rule, record: record, summary: nil, attention: true)
-                return true
+                return
             }
         }
         let process = Process()
@@ -285,10 +308,10 @@ final class AutomationCenter {
             record.finish(state: "failed", exitCode: nil, reason: "Zeus did not start: \(error.localizedDescription)", at: now)
             record.write(to: folder)
             notifyEnded(rule, record: record, summary: nil, attention: true)
-            return true
+            return
         }
         stateLock.lock()
-        current = (rule.id, runID, process, folder, item.planned)
+        current = (rule.id, runID, process)
         stateLock.unlock()
         // DispatchTime does not count while the Mac sleeps: a sleep during a run does not use up its time.
         var timedOut = false
@@ -309,8 +332,8 @@ final class AutomationCenter {
         if quit, !timedOut {
             record.finish(state: "failed", exitCode: code, reason: "the Zeus app quit during the run", at: now)
             record.write(to: folder)
-            AutomationPlanner.again(item.planned, rule: rule.id, in: &state)
-            return false
+            requeue(item, manual: isManual, state: &state)
+            return
         }
         if timedOut {
             record.finish(state: "failed", exitCode: code, reason: "timeout", at: now)
@@ -326,7 +349,7 @@ final class AutomationCenter {
         record.write(to: folder)
         Trace.log("automations: run \(runID) \(record.state) exit=\(code)")
         notifyEnded(rule, record: record, summary: result?.summary, attention: result?.attention ?? true)
-        return true
+        return
     }
 
     /// The start of the newest done run of the rule, else its creation: what `--since` covers.
@@ -450,10 +473,16 @@ final class AutomationCenter {
         case .problems where !problem: return
         default: break
         }
+        // macOS keeps banners outside the EU vault and shows them on the lock screen: no result text of an isolated EU
+        // rule or of a protected project goes into one.
+        let generic = rule.isolatedEU || PrivacyStore.isProtected(project: rule.project)
         let body: String
-        switch record.state {
-        case "done": body = summary ?? "Done."
-        case "skipped": body = "Skipped: " + (record.reason ?? "Zeus needs you first.")
+        switch (record.state, generic) {
+        case ("done", true): body = attention ? "Run finished - needs attention" : "Run finished"
+        case ("done", false): body = summary ?? "Done."
+        case ("skipped", true): body = "Run skipped - open Zeus for details"
+        case ("skipped", false): body = "Skipped: " + (record.reason ?? "Zeus needs you first.")
+        case (_, true): body = "Run failed - open Zeus for details"
         default: body = "Failed: " + (record.reason ?? "unknown error")
         }
         AutomationBanner.post(title: rule.name.isEmpty ? "Zeus automation" : rule.name, body: body, automation: rule.id, run: record.id)
@@ -472,9 +501,10 @@ final class AutomationCenter {
     private func sendStatus() {
         stateLock.lock()
         let running: Any = current.map { ["automation": $0.rule, "run": $0.run] } ?? NSNull()
+        let error = lastError
         stateLock.unlock()
         var event: [String: Any] = ["type": "automations-status", "agent": AutomationAgent.installed, "running": running]
-        if let lastError { event["error"] = lastError }
+        if let error { event["error"] = error }
         send(event)
     }
 
@@ -484,8 +514,10 @@ final class AutomationCenter {
         guard let webView, let url = webView.url, ["http", "https"].contains(url.scheme ?? ""), WebViewHandler.isLocal(url) else { return true }
         pages.add(webView)
         switch type {
-        case "automations-changed", "automations-status":
+        case "automations-changed":
             tick()
+        case "automations-status":
+            sendStatus()
         case "automation-run-now":
             guard let id = message["automation"] as? String, AutomationRule.validID(id) else { return true }
             stateLock.lock()
@@ -505,7 +537,7 @@ final class AutomationCenter {
 
     /// A new chat in the rule's project and mode, with the run's result in its message box (not sent).
     private func openChat(automation id: String, run: String) {
-        guard let rule = AutomationRules.parse(FileManager.default.contents(atPath: Folder.rules)).rules.first(where: { $0.id == id }) else {
+        guard let rule = Self.readRules().rules.first(where: { $0.id == id }) else {
             Trace.log("automations: open chat: no rule \(id)")
             return
         }
@@ -519,7 +551,38 @@ final class AutomationCenter {
 
     func bannerClicked(automation: String, run: String) {
         guard AutomationRule.validID(automation), AutomationPlanner.validRunID(run) else { return }
-        showRun?(automation, run)
+        // A rule that is gone may have been an isolated EU rule: then too only an EU tab shows the run.
+        let rule = Self.readRules().rules.first(where: { $0.id == automation })
+        showRun?(automation, run, EUProfile.isolated && (rule?.mode ?? .eu) == .eu)
+    }
+}
+
+extension AutomationRule {
+    /// An EU rule while the EU profile isolates EU data: its data and results stay in the EU vault.
+    var isolatedEU: Bool { mode == .eu && EUProfile.isolated }
+}
+
+/// The privacy store of Zeus Editor (Client names): `~/.zeus-privacy/` or ZEUS_PRIVACY_HOME, one JSON file per workspace.
+/// Only `projects.<id>.enabled` is read; nothing else of these files (they hold client names) is kept or logged.
+enum PrivacyStore {
+    static var folder: String {
+        ProcessInfo.processInfo.environment["ZEUS_PRIVACY_HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? Paths.home + "/.zeus-privacy"
+    }
+
+    /// True when a file names the project as protected, or when the store exists but a file of it can not be read.
+    static func isProtected(project: String) -> Bool {
+        let manager = FileManager.default
+        var isFolder: ObjCBool = false
+        guard manager.fileExists(atPath: folder, isDirectory: &isFolder) else { return false }
+        guard isFolder.boolValue, let names = try? manager.contentsOfDirectory(atPath: folder) else { return true }
+        var found = false
+        for name in names where name.hasSuffix(".json") {
+            guard let data = manager.contents(atPath: folder + "/" + name),
+                  let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return true }
+            let projects = object["projects"] as? [String: Any]
+            if (projects?[project] as? [String: Any])?["enabled"] as? Bool == true { found = true }
+        }
+        return found
     }
 }
 
@@ -660,7 +723,7 @@ enum AutomationAgent {
 
     private static var traceOnly: Bool {
         #if DEBUG
-        return DebugEnvironment.value("ZEUS_APP_TEST_LAUNCHCTL") == "trace"
+        return ["trace", "self-kill"].contains(DebugEnvironment.value("ZEUS_APP_TEST_LAUNCHCTL"))
         #else
         return false
         #endif
@@ -668,11 +731,12 @@ enum AutomationAgent {
 
     static func sync(needed: Bool) {
         let manager = FileManager.default
+        // The LaunchAgent's own tick ends at its bootout: each file change comes before the bootout.
         if !needed {
             guard installed else { return }
-            launchctl(["bootout", "gui/\(getuid())/\(label)"])
             try? manager.removeItem(atPath: plistPath)
             Trace.log("automations: LaunchAgent removed")
+            launchctl(["bootout", "gui/\(getuid())/\(label)"])
             return
         }
         // Only an app in a bundle: a binary of `swift build` is not what the agent should start.
@@ -680,13 +744,14 @@ enum AutomationAgent {
               let data = plist(executable: executable) else { return }
         if manager.contents(atPath: plistPath) == data { return }
         try? manager.createDirectory(atPath: (plistPath as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-        if installed { launchctl(["bootout", "gui/\(getuid())/\(label)"]) }
+        let replaced = installed
         do {
             try data.write(to: URL(fileURLWithPath: plistPath), options: .atomic)
         } catch {
             Trace.log("automations: LaunchAgent not written: \(error.localizedDescription)")
             return
         }
+        if replaced { launchctl(["bootout", "gui/\(getuid())/\(label)"]) }
         launchctl(["bootstrap", "gui/\(getuid())", plistPath])
         Trace.log("automations: LaunchAgent installed for \(executable)")
     }
@@ -694,6 +759,10 @@ enum AutomationAgent {
     private static func launchctl(_ arguments: [String]) {
         if traceOnly {
             Trace.log("launchctl \(arguments.joined(separator: " "))")
+            #if DEBUG
+            // As launchd does with the LaunchAgent's own tick: its bootout ends it.
+            if arguments.first == "bootout", DebugEnvironment.value("ZEUS_APP_TEST_LAUNCHCTL") == "self-kill" { kill(getpid(), SIGTERM) }
+            #endif
             return
         }
         let process = Process()
