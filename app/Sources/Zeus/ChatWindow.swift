@@ -638,12 +638,11 @@ final class ChatTab: NSObject {
     }
 
     /// Shows the terminal of this tab with the keyboard in it. A terminal that is already open stays open.
+    /// A tab that is not in view gets the keyboard in its terminal only when the user opens the tab.
     func showTerminal() {
-        if terminal.webView.isHidden { toggleTerminal() }
-        else {
-            keyboardWasInTerminal = true
-            terminal.focus()
-        }
+        terminal.webView.isHidden = false
+        keyboardWasInTerminal = true
+        if host?.selectedTab === self { terminal.focus() }
         Trace.log("terminal shown: \(session.pid) visible=\(!terminal.webView.isHidden)")
     }
 

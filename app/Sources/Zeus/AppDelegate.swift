@@ -1047,10 +1047,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 self.chatTabs.last?.host?.selectedTab?.webView.callAsyncJavaScript(
                     "[...document.querySelectorAll('.project-menu [role=\"option\"]')].find((option) => option.querySelector('.menu-item-label')?.textContent.trim() === name)?.click()",
                     arguments: ["name": argument], in: nil, in: .page)
-            // The chat page of the first tab posts "chat-focus", as after "Go to the chat" in Zeus Editor.
-            // The chat page of the selected tab posts "show-terminal", as a first-start step that Zeus does not know does.
+            // The chat page of the selected tab (with "background", of another tab in its window) posts "show-terminal",
+            // as a first-start step that Zeus does not know does.
             case "test-show-terminal":
-                self.chatTabs.last?.host?.selectedTab?.webView.evaluateJavaScript("window.webkit.messageHandlers.zeusApp.postMessage('show-terminal')")
+                guard let host = self.chatTabs.last?.host else { break }
+                let tab = argument == "background" ? host.tabs.first { $0 !== host.selectedTab } : host.selectedTab
+                tab?.webView.evaluateJavaScript("window.webkit.messageHandlers.zeusApp.postMessage('show-terminal')")
+            // The chat page of the first tab posts "chat-focus", as after "Go to the chat" in Zeus Editor.
             case "test-chat-focus":
                 self.chatTabs.first?.webView.evaluateJavaScript("window.webkit.messageHandlers.zeusApp.postMessage('chat-focus')")
             // Speech to text: the chat page of the last tab (or with "editor-", the newest Zeus Editor page) posts a
