@@ -161,6 +161,16 @@ final class AutomationCenter {
     // MARK: Tick
 
     private func runTick(inApp: Bool) {
+        // No automations yet (no rules file, no state, no LaunchAgent): the tick has nothing to do and makes no file,
+        // so that a Mac without automations keeps the Zeus folder as it is. Run now needs a rule, so it has none either.
+        if Self.noAutomations {
+            stateLock.lock()
+            lastError = nil
+            manual = []
+            stateLock.unlock()
+            if inApp { sendStatus() }
+            return
+        }
         let lockFile = open(Folder.lock, O_RDWR | O_CREAT, 0o600)
         guard lockFile >= 0 else { Trace.log("automations: no lock file"); return }
         defer { close(lockFile) }
@@ -231,6 +241,12 @@ final class AutomationCenter {
             AutomationAgent.sync(needed: latest.rules.contains(where: \.enabled))
         }
         if inApp { sendStatus() }
+    }
+
+    /// True when no automation was ever saved on this Mac: no rules file, no state file, and no LaunchAgent.
+    private static var noAutomations: Bool {
+        let manager = FileManager.default
+        return !manager.fileExists(atPath: Folder.rules) && !manager.fileExists(atPath: Folder.state) && !AutomationAgent.installed
     }
 
     private static func readRules() -> AutomationRules {

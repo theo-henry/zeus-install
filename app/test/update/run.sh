@@ -528,6 +528,15 @@ if wants upgrade; then
       ! -name update.json ! -name update.lock -print0 |
       sort -z | xargs -0 shasum -a 256)
   }
+  # same_user_data: the user data is the same as $BEFORE; else it shows the files that changed.
+  same_user_data() {
+    local now
+    now="$(user_data)"
+    [ -n "$BEFORE" ] && [ "$now" = "$BEFORE" ] && return 0
+    echo "    the user data files that changed (- before, + now):"
+    diff <(printf '%s\n' "$BEFORE") <(printf '%s\n' "$now") | grep '^[<>]' | sed 's/^</    -/; s/^>/    +/' || true
+    return 1
+  }
   # The one-line install, stopped after 5 minutes. The app that it opens gets the test environment.
   install_line() {
     env HOME="$SANDBOX" SHELL=/bin/zsh TMPDIR="$TEMP" PATH="$SIM_DIR/stubs:/usr/bin:/bin:/usr/sbin:/sbin" \
@@ -602,7 +611,7 @@ if wants upgrade; then
   check "the app in Applications is version 1.1.0 with a valid signature" \
     '[ "$(app_version "$APPS/Zeus.app")" = 1.1.0 ] && codesign --verify --strict "$APPS/Zeus.app"'
   check "the old app and update.json are removed after the confirmation" 'no_update_files'
-  check "every user data file is unchanged" '[ -n "$BEFORE" ] && [ "$(user_data)" = "$BEFORE" ]'
+  check "every user data file is unchanged" 'same_user_data'
   check "the app preferences are unchanged" '[ "$(defaults read "$PREFS_DOMAIN" showMenuBar)" = 0 ]'
   check "one copy of the app runs" '[ "$(copies)" = 1 ]'
   quit_opened
@@ -616,7 +625,7 @@ if wants upgrade; then
   check "it says that the app is already the newest version" 'grep -q "The Zeus app is already the newest version (1.1.0)." "$OUT"'
   check "it downloads nothing and keeps the installed app" '! grep -q "release download" "$STATE/gh.log" && [ "$(app_inode)" = "$INODE" ]'
   check "it opens the app" 'wait_for "launched: version=1.1.0" 60'
-  check "every user data file is unchanged" '[ -n "$BEFORE" ] && [ "$(user_data)" = "$BEFORE" ]'
+  check "every user data file is unchanged" 'same_user_data'
   quit_opened
 
   upgrade_case rollback 1.0.0
@@ -636,7 +645,7 @@ if wants upgrade; then
     '[ "$(app_version "$APPS/Zeus.app")" = 1.0.0 ] && [ "$(app_inode)" = "$INODE" ] && codesign --verify --strict "$APPS/Zeus.app"'
   check "no old copy is left, and update.json is absent or only the roll back mark" 'no_update_files_after_rollback'
   check "it opens the old app" 'wait_for "launched: version=1.0.0" 60'
-  check "every user data file is unchanged" '[ -n "$BEFORE" ] && [ "$(user_data)" = "$BEFORE" ]'
+  check "every user data file is unchanged" 'same_user_data'
   quit_opened
 
   upgrade_case noconfirm 1.0.0
@@ -653,7 +662,7 @@ if wants upgrade; then
     '[ "$(app_version "$APPS/Zeus.app")" = 1.0.0 ] && [ "$(app_inode)" = "$INODE" ] && codesign --verify --strict "$APPS/Zeus.app"'
   check "no old copy is left, and update.json is absent or only the roll back mark" 'no_update_files_after_rollback'
   check "the new app is stopped and the old app opens" 'wait_for "launched: version=1.0.0" 60 && [ "$(copies)" = 1 ]'
-  check "every user data file is unchanged" '[ -n "$BEFORE" ] && [ "$(user_data)" = "$BEFORE" ]'
+  check "every user data file is unchanged" 'same_user_data'
   quit_opened
 fi
 
