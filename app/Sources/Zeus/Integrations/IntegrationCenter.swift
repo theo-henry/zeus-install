@@ -435,6 +435,8 @@ final class IntegrationCenter {
 
     // MARK: Open in a new tab
 
+    /// The new tab resumes the Claude Code session of the tab; when its chat page has loaded, the tab closes and its Claude
+    /// Code ends, so that one tab owns the session. A new tab that does not continue closes, and the tab stays as it is.
     private func reopen(tab: ChatTab, page: WKWebView, requestId: String) {
         tab.continuation { [weak self, weak tab] state in
             guard let self, let tab else { return }
@@ -442,13 +444,27 @@ final class IntegrationCenter {
                 self.result(page, requestId, .failure(IntegrationError("tab-busy")))
                 return
             }
+            let opened: ChatTab
             do {
-                guard let opened = try self.openTab?(tab, state) else { return }
-                Trace.log("integrations: tab \(tab.session.pid) continues in a new tab \(opened.session.pid)")
-                self.result(page, requestId, .success((nil, nil)))
+                guard let tab = try self.openTab?(tab, state) else { return }
+                opened = tab
             } catch {
                 Trace.log("integrations: new tab not opened: \(error.localizedDescription)")
                 self.result(page, requestId, .failure(IntegrationError("try-again")))
+                return
+            }
+            let oldSession = tab.session, old = tab.session.pid, new = opened.session.pid
+            opened.onContinued = { [weak self, weak tab, weak opened] continued in
+                guard let self else { return }
+                guard continued else {
+                    Trace.log("integrations: new tab \(new) did not continue tab \(old)")
+                    self.result(page, requestId, .failure(IntegrationError("try-again")))
+                    opened?.closeWithoutCheck()
+                    return
+                }
+                Trace.log("integrations: tab \(old) continues in the new tab \(new)")
+                self.result(page, requestId, .success((nil, nil)))
+                if let tab, tab.session === oldSession { tab.closeWithoutCheck() }
             }
         }
     }

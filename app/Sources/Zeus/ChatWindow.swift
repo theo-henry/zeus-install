@@ -37,6 +37,10 @@ final class ChatTab: NSObject {
     /// once, and then this copy no longer has it.
     private var restore: TabRestore.Tab?
 
+    /// A tab that continues the Claude Code session of another tab ("Open in a new tab"): called once, with true when its
+    /// launcher resumed the session and its chat page loaded, else with false (the start or the resume failed, or the tab closed).
+    var onContinued: ((Bool) -> Void)?
+
     var onRunSetup: (() -> Void)?
     var onRetry: (() -> Void)?
     var onClosed: ((ChatTab) -> Void)?
@@ -117,6 +121,7 @@ final class ChatTab: NSObject {
             guard let self, webView === self.webView else { return }
             if self.host?.selectedTab === self { WebViewHandler.matchTitleBar(of: webView.window, to: webView) }
             guard let url = webView.url, self.apply(.pageLoaded(url)) else { return }
+            self.reportContinued(true)
             self.restoreDraft()
             self.sendPendingAutomationShow()
             if self.lifecycle.takeSettingsWish() { self.openSettings() }
@@ -229,6 +234,7 @@ final class ChatTab: NSObject {
         case let .failed(message):
             // Also again after the start failed: the status page then shows the note of the sign-in.
             guard apply(.startFailed) || lifecycle.phase == .failed || lifecycle.phase == .signingIn else { return }
+            reportContinued(false)
             if session.mode == .eu {
                 let failure = EUStartFailure(log: session.log, exitCode: session.exitCode)
                 Trace.log("eu start failed: \(session.pid) exit=\(session.exitCode.map(String.init) ?? "-") sign-in=\(failure.needsSignIn) \(failure.message)")
@@ -481,8 +487,8 @@ final class ChatTab: NSObject {
     }
 
     /// "Open in a new tab" of Settings > Integrations: the tab as it is now, for a new tab that continues the same Claude
-    /// Code session with the unsent text of the message box (`TabRestore`). This tab stays as it is. Calls back on the main
-    /// queue with nil when Zeus starts or works in the tab, or when its launcher does not answer or has no Claude Code session.
+    /// Code session with the unsent text of the message box (`TabRestore`). Calls back on the main queue with nil when Zeus
+    /// starts or works in the tab, or when its launcher does not answer or has no Claude Code session.
     func continuation(completion: @escaping (TabRestore.Tab?) -> Void) {
         guard lifecycle.activity == .chat else {
             DispatchQueue.main.async { completion(nil) }
@@ -499,9 +505,15 @@ final class ChatTab: NSObject {
         }
     }
 
-    /// Ends the session for an update, without the close check: the update waited for the turns, and the new copy
-    /// opens the tab again with its unsent text.
-    func closeForUpdate() { finishClose() }
+    /// Ends the session and closes the tab without the close check: for an update, which waited for the turns (the new copy
+    /// opens the tab again with its unsent text), and for a tab whose Claude Code session continues in a new tab.
+    func closeWithoutCheck() { finishClose() }
+
+    private func reportContinued(_ continued: Bool) {
+        guard let report = onContinued else { return }
+        onContinued = nil
+        report(continued)
+    }
 
     /// Restarts Claude Code in the new launch with `--resume` for the session of the tab, then types the terminal's
     /// unsent text back when Claude Code is ready for it.
@@ -530,6 +542,7 @@ final class ChatTab: NSObject {
                 Trace.log("restore: \(pid) resume=\(restore.sessionID ?? "-") \(resumed ? "ok" : "not resumed")")
                 // After a mode switch, the text of the old session must not go into the new session.
                 guard let self, self.isCurrent(epoch, "resume") else { return }
+                if !resumed { self.reportContinued(false) }
                 if ready, let terminalDraft {
                     // A text of several lines goes in as a paste, so that its line ends do not send it.
                     self.session.write(terminalDraft.contains("\n") ? "\u{1b}[200~\(terminalDraft)\u{1b}[201~" : terminalDraft)
@@ -860,6 +873,7 @@ final class ChatTab: NSObject {
     /// `claudePID`: the Claude Code process of a task that the user chose to stop: it stops at once (`ZeusSession.stop`).
     private func finishClose(claudePID: pid_t? = nil) {
         guard apply(.close) else { return }
+        reportContinued(false)
         SpeechService.shared.cancel(in: webView, reason: "tab closed")
         signIn?.stop()
         signIn = nil
