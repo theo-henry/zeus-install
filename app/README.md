@@ -234,6 +234,7 @@ A small native macOS app (Swift, AppKit, and SwiftUI) that starts Zeus without T
   "Not looking" means that the tab is not the selected tab of the main window of the active app.
   A new user has notifications, the sound at volume 50, and banners on; macOS asks for the banner permission before the first banner.
   The app asks macOS for banners and the sound, so System Settings > Notifications > Zeus has "Play sound for notification"; the banner has no sound of its own, because the app plays the sound at the volume of the settings.
+  The sound of an alert plays only when both that macOS setting and the Zeus setting are on; the preview in the settings plays also when macOS has the sound off.
   The settings pop-up of Zeus Editor shows them; at document start, every Zeus page gets `window.zeusApp.notify = {version: 1}`.
   [docs/notification-bridge.md](../docs/notification-bridge.md) is the contract: the messages of the page, the settings event, and the rules of the marks.
   `make-chime.py` makes the Zeus chime (`Resources/zeus-chime.wav`).
@@ -294,7 +295,7 @@ It also starts a release build of the app with `ZEUS_APP_TRACE` and checks that 
 The tests set it.
 `ZEUS_APP_TEST_NOTIFY=trace` writes the notification sounds and banners to the trace instead of playing and showing them.
 With it, `ZEUS_APP_TEST_BANNER_PERMISSION=granted|denied|not-determined` gives the banner permission (default `not-determined`, which the first request makes `granted`).
-`ZEUS_APP_TEST_MAC_SOUND=on|off|not-supported` gives the sound setting of macOS for a granted permission (default `on`); `not-supported` is a permission of Zeus 0.1.17 or earlier, which makes the app ask again with the sound.
+`ZEUS_APP_TEST_MAC_SOUND=on|off|not-supported` gives the sound setting of macOS for a granted permission (default `on`); `not-supported` is a permission of Zeus 0.1.17 or earlier, which makes the app ask again with the sound, after which the setting is `off`, as on a real Mac.
 `ZEUS_APP_TEST_LAUNCHCTL=trace` writes the `launchctl` calls of the automations LaunchAgent to the trace instead of running them (the plist file is still written).
 `ZEUS_APP_TEST_NOW=<ISO 8601 time>` is the time of the automation ticks; `ZEUS_APP_TEST_RUN_LIMIT=<seconds>` replaces the 30-minute limit of a run; `ZEUS_APP_TEST_OFFLINE=1` makes the ticks see no network.
 `ZEUS_APP_TEST_ID=<id>` makes the test actions reach only this app copy.
