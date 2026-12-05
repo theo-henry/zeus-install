@@ -220,12 +220,17 @@ final class IntegrationRegistryStore {
     func read() -> (State, RegistryBody?) {
         let file = IntegrationFiles.read(path)
         let item: RegistryKeyItem?
-        do { item = try keys.readRegistryKey() } catch is RegistryKeyItem.Unreadable { return (.damaged, nil) } catch {
+        var keyUnreadable = false
+        do { item = try keys.readRegistryKey() } catch is RegistryKeyItem.Unreadable {
+            item = nil
+            keyUnreadable = true
+        } catch {
             return (.keychainUnavailable, nil)
         }
         let data: Data
         switch file {
         case .unreadable: return (.unreadable, nil)
+        case .missing where keyUnreadable: return (.damaged, nil)
         // A removed file only removes access: an empty registry that keeps counting from the revision of the item.
         case .missing: return (.ok, RegistryBody(revision: item?.revision ?? 0, connections: []))
         case let .data(content): data = content
