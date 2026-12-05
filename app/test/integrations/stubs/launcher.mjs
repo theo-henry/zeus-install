@@ -214,10 +214,14 @@ control.listen(controlPath, () => server.listen(0, '127.0.0.1', async () => {
   console.log(`Zeus chat: http://127.0.0.1:${server.address().port}/chat/${process.pid}#k=stub`);
 }));
 
+// Raw mode, as Claude Code's input box: each typed character comes at once, not only after a line end.
+if (process.stdin.isTTY) process.stdin.setRawMode(true);
 process.stdin.on('data', (data) => {
   for (const char of data.toString().replace(/\x1b\[20[01]~/g, '')) {
     if (char === '\r') terminalDraft = ''; else if (char === '\x15') terminalDraft = ''; else terminalDraft += char;
   }
+  // The unsent text of the terminal, for the test of "Open in a new tab" (it must come back after the reopen).
+  fs.writeFileSync(path.join(state, `terminal-draft-${process.pid}`), terminalDraft);
 });
 const stop = async (signal) => {
   log('stop', signal);

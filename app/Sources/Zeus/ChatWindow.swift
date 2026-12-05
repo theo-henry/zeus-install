@@ -511,8 +511,8 @@ final class ChatTab: NSObject {
                 completion(nil)
                 return
             }
-            completion(TabRestore.Tab(mode: tab.mode, sessionID: id, project: tab.project, draft: tab.draft,
-                                      terminalVisible: false, selected: true))
+            completion(TabRestore.Tab(mode: tab.mode, sessionID: id, project: tab.project, customName: tab.customName,
+                                      draft: tab.draft, terminalDraft: tab.terminalDraft, terminalVisible: false, selected: true))
         }
     }
 

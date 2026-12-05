@@ -208,10 +208,11 @@ An EU tab gets only `integrations-status` with `thisTab.state` `eu` and no provi
 | `integration-reopen-tab` | No | `integration-result` when the new tab has resumed the session; then the tab closes |
 
 `thisTab.state` is `on` (the adapter of the current Claude Code process is connected), `starting` (a ticket is not redeemed yet), `new-tab-needed`, `blocked-by-it`, `name-collision`, `missing-file`, `eu`, or `broker-error`.
-**Open in a new tab** (`integration-reopen-tab`) opens a new tab with a new `zeus` session that resumes the same Claude Code session and puts the unsent text of the message box in its message box, as after an app update.
+**Open in a new tab** (`integration-reopen-tab`) opens a new tab with a new `zeus` session that resumes the same Claude Code session and puts back the unsent text of the message box and of the terminal and the name of the tab, as after an app update.
 When the new launcher has resumed the session and the new chat page has loaded, the app checks the tab that asked again.
 When it is still idle with the same unsent text, the answer is `ok`, and the tab that asked closes and its Claude Code ends, so that one tab owns the session.
-When it became busy, its chat page or launcher does not answer, or its unsent text changed, the answer is `tab-busy`, the new tab closes, and the tab that asked stays as it was.
+When it became busy, its chat page or launcher does not answer, or its unsent text in the message box or the terminal changed, the answer is `tab-busy`, the new tab closes, and the tab that asked stays as it was.
+A known limit: a message sent in the tab that asked in the few seconds between the last check and the close can be lost, because a lock of its message box needs a chat-page API outside contract v1.
 When the new tab does not start or does not resume the session, the answer is `try-again`, the new tab closes, and the tab that asked stays as it was.
 The answer is `tab-busy` when Zeus starts or works in the tab, or when its launcher does not answer or has no Claude Code session.
 

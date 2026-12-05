@@ -194,6 +194,11 @@ for line in open(sys.argv[1]):
     'wait_for_stop "$slow" && ! grep -q "^$tab stop" "$STATE/launcher.log" && kill -0 "$tab" 2>/dev/null && kill -0 "$(cat "$STATE/claude-$tab")" 2>/dev/null && ! grep -q "tab phase: $tab .* -> closed" "$TRACE"'
   act test-draft
   need "the message box has a draft" 'wait_for_file "$STATE/draft-$tab" 10'
+  act "test-terminal-type:terminal-note"
+  need "the terminal has unsent text" 'wait_for_file "$STATE/terminal-draft-$tab" 10 && grep -q "terminal-note" "$STATE/terminal-draft-$tab"'
+  act "test-rename-open"
+  act "test-rename-save:Renamed tab"
+  need "the tab has a name of its own" 'wait_for "tab name: Renamed tab" 10'
   int_post '{"type":"integration-reopen-tab","requestId":"o-2"}'
   # The old page closes right after the answer, so the trace shows it.
   check "Open in a new tab answers ok" 'wait_for "integrations: result ok" 30'
@@ -203,6 +208,9 @@ for line in open(sys.argv[1]):
   check "the new launcher resumed the Claude Code session of the tab" \
     'wait_for "restore: $reopened resume=[^ ]* ok" 20 && grep -q "^$reopened restart resume" "$STATE/launcher.log" && [ "$(cat "$STATE/session-$reopened")" = "$(cat "$STATE/session-$tab")" ]'
   check "the draft of the message box comes back in the new tab" 'wait_for_file "$STATE/draft-$reopened" 20 && grep -q "Test chat turn" "$STATE/draft-$reopened"'
+  check "the unsent text of the terminal comes back in the new tab" \
+    'wait_for_file "$STATE/terminal-draft-$reopened" 30 && wait_for "restore: $reopened terminal text back" 30 && grep -q "terminal-note" "$STATE/terminal-draft-$reopened"'
+  check "the new tab keeps the name of the tab" 'wait_for "tab selected: $reopened Renamed tab" 10'
   shot integrations-4-new-tab
   check "the old tab closes and its session ends" 'wait_for "tab phase: $tab .* -> closed" 10 && wait_for_stop "$tab"'
   check "one Claude Code process owns the session: the new tab's" \
