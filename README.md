@@ -319,8 +319,21 @@ The release has the next version (the newest app release plus 1 in the last numb
 The runs of `main` run one at a time, and a run never stops a running run, so two merges cannot take the same version.
 The job never runs on the self-hosted runner.
 If a newer commit is already on `main`, the job of the older commit does not release and shows a notice: the run of the newer commit releases all app changes since the newest app release.
-Because each run compares with the newest app release, a change is also released by the next push to `main` when a job failed or did not release.
-If GitHub lost the run of a push to `main`, start it by hand: in Actions, open CI, choose Run workflow, and select `main`.
+The release job is in `.github/workflows/release-app.yml`, and only one release job runs at a time.
+
+A CI run of `main` often does not release: GitHub finds no hosted macOS runner and cancels the job, or a test fails.
+So the workflow `.github/workflows/release-reconcile.yml` checks `main` every 30 minutes (and when you start it by hand in Actions).
+When `main` has app changes after the newest app release, it looks at the newest CI run of the `main` commit:
+
+- The tests passed, but no release was made: it runs the release job.
+- GitHub found no runner for the tests (the job is cancelled and has no runner): it starts the failed and cancelled jobs of the run again, until the run has 3 attempts.
+- GitHub lost the run: it starts CI on `main`.
+- The run is not complete: it waits, and the release job of the run releases.
+- A test failed: it never starts the tests again.
+
+When `main` has had unreleased app changes for more than 2 hours, the check fails and opens the issue "The Zeus app release is behind main" in this repo, or updates it when it is open.
+The issue shows the cause, and it closes by itself when the app is released.
+To release after a failed test, fix the test, or start CI by hand: in Actions, open CI, choose Run workflow, and select `main`.
 
 The job needs the Actions secret `ZEUS_RELEASE_TOKEN` in this repo: a fine-grained personal access token with access to only the repo `theo-henry/zeus` and the permission Contents: read and write.
 The token cannot do anything else.
@@ -342,7 +355,7 @@ CI skips this check with `ZEUS_SKIP_GLOBE_CHECK=1`, because its token cannot rea
 It builds the app with `app/build.sh`, checks the zip (bundle identifier, version, and signature), and makes the release with `gh`.
 The release is not marked as the latest release of the zeus repo.
 No GitHub token is stored in the app or in the files of this repo.
-The only token is the secret `ZEUS_RELEASE_TOKEN` of the CI release job.
+The only token is the secret `ZEUS_RELEASE_TOKEN` of the release job (the scheduled check also uses it, only to read the app releases).
 
 ## When the installer says "no access"
 
