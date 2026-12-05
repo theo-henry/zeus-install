@@ -522,12 +522,10 @@ if wants upgrade; then
     ( sleep "$CASE_LIMIT" >/dev/null 2>&1; touch "$WORK/$1/timed-out"; stop_copies "$APPS" ) &
     CASE_WATCHDOG=$!
   }
-  # A checksum of every user data file, with its path. The app's own update and automation run state is not user
-  # data: an app that starts can write it. The automation rules (automations.json) are user data.
+  # A checksum of every user data file, with its path.
   user_data() {
     (cd "$SANDBOX" && find Code .claude "Library/Application Support/Zeus" "Library/Saved Application State" -type f \
-      ! -name update.json ! -name update.lock ! -name automation-state.json ! -name automations.lock \
-      ! -path "Library/Application Support/Zeus/automation-runs/*" -print0 |
+      ! -name update.json ! -name update.lock -print0 |
       sort -z | xargs -0 shasum -a 256)
   }
   # same_user_data: the user data is the same as $BEFORE; else it shows the files that changed.
