@@ -273,7 +273,6 @@ Only debug builds (`swift build`, `app/dev-bundle.sh`) read these settings; a re
 The app reads them only through `DebugEnvironment.value` (`Sources/Zeus/Environment.swift`).
 `app/test/release-env/run.sh` (in `app/test/run-all.sh`) compiles `Environment.swift` without and with `DEBUG` and checks that only the `DEBUG` copy uses `ZEUS_APP_TRACE` and `ZEUS_EDITOR_STATE_DIR` (the editor state and the environment of the commands that the app starts).
 It also starts a release build of the app with `ZEUS_APP_TRACE` and checks that it writes no trace file; the debug build, started the same way, writes the trace file.
-It also checks that no `Trace.log` message calls code with an effect, such as playing a sound: `Trace.log` makes its message only when there is a trace file, so a release build would never run that code.
 
 `ZEUS_APP_TRACE=/path/to/file` adds setup events, update events, session states, and page loads to the end of that file.
 `ZEUS_APP_REPO=owner/name` replaces the repo of the app releases, as in `install.sh`.

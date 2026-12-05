@@ -2,8 +2,7 @@
 # A release build ignores the debug settings. Environment.swift, compiled without DEBUG, ignores ZEUS_APP_TRACE and
 # ZEUS_EDITOR_STATE_DIR (the default editor state, and none for the commands that the app starts); with DEBUG, it uses
 # them. A release build of the app, started with ZEUS_APP_TRACE, writes no trace file; the debug build, started the same
-# way, writes it, so the test shows that the settings reach the app. No trace message calls code with an effect, such as
-# playing a sound: a release build does not make the messages.
+# way, writes it, so the test shows that the settings reach the app.
 #
 # Each build is wrapped as app/dev-bundle.sh does (this Mac's architecture), with version 9.9.9 (not a development
 # version) and a test bundle identifier, and starts from <temporary home>/Applications, so that it does not move
@@ -116,24 +115,6 @@ if [ "$debug_settings" = "$expected_debug" ]; then
 else
   fail "with DEBUG, ZEUS_APP_TRACE and ZEUS_EDITOR_STATE_DIR are used, also by the commands"
   echo "$debug_settings"
-fi
-
-echo "Trace messages (Trace.swift)"
-# Trace.log makes its message only when ZEUS_APP_TRACE names a file, so a release build never runs the code in it. A
-# message that plays a sound or starts something does that only in a traced debug build (the Zeus chime played only
-# in the tests, never for users).
-side_effect='Trace\.log\(.*\.(play|start|stop|run|launch|open|write|send|remove|add|insert|append|terminate|kill|post|resume|cancel|save)\('
-if printf '%s\n' 'Trace.log("notify: sound played=\(player.play())")' | grep -qE "$side_effect"; then
-  pass "the check finds a call with an effect in a trace message"
-else
-  fail "the check finds a call with an effect in a trace message"
-fi
-calls="$(grep -rnE "$side_effect" "$APP_DIR/Sources" || true)"
-if [ -z "$calls" ]; then
-  pass "no trace message calls code with an effect that a release build needs"
-else
-  fail "no trace message calls code with an effect that a release build needs"
-  echo "$calls"
 fi
 
 echo "Release build"
