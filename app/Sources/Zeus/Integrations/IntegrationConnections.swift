@@ -77,6 +77,10 @@ final class TimedKeychain: RegistryKeyStore, ConnectionSecretStore {
         lock.unlock()
     }
 
+    func secretConnections() throws -> [String] {
+        try timed { [inner] in try inner.secretConnections() }
+    }
+
     func readSecret(_ connection: String) throws -> ConnectionSecret? {
         lock.lock()
         if let cached = secrets[connection] { lock.unlock(); return cached }

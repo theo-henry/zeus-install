@@ -58,6 +58,8 @@ struct ConnectionSecret: Equatable {
 
 /// Where the connection sign-ins live: the Keychain in the app, memory in the unit test.
 protocol ConnectionSecretStore: AnyObject {
+    /// The connection IDs of the items that exist (their attributes only, never their data).
+    func secretConnections() throws -> [String]
     /// The item, nil when there is none. Throws `keychain-unavailable`.
     func readSecret(_ connection: String) throws -> ConnectionSecret?
     func writeSecret(_ secret: ConnectionSecret, siteName: String) throws
@@ -102,6 +104,23 @@ final class IntegrationKeychain: RegistryKeyStore, ConnectionSecretStore {
     func deleteRegistryKey() throws { try delete(account: "registry-key") }
 
     // MARK: Connections
+
+    func secretConnections() throws -> [String] {
+        try withInteraction {
+            var search: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: Self.service,
+                                         kSecReturnAttributes as String: true, kSecMatchLimit as String: kSecMatchLimitAll]
+            if let keychain { search[kSecMatchSearchList as String] = [keychain] as CFArray }
+            var items: CFTypeRef?
+            let status = SecItemCopyMatching(search as CFDictionary, &items)
+            if status == errSecItemNotFound { return [] }
+            guard status == errSecSuccess, let list = items as? [[String: Any]] else { throw IntegrationError("keychain-unavailable") }
+            return list.compactMap { item in
+                guard let account = item[kSecAttrAccount as String] as? String, account.hasPrefix("connection."),
+                      account.hasSuffix(".read") else { return nil }
+                return String(account.dropFirst("connection.".count).dropLast(".read".count))
+            }
+        }
+    }
 
     func readSecret(_ connection: String) throws -> ConnectionSecret? {
         guard let data = try read(account: "connection.\(connection).read") else { return nil }
@@ -213,6 +232,11 @@ final class MemoryIntegrationKeys: RegistryKeyStore, ConnectionSecretStore {
     func deleteRegistryKey() throws {
         if locked { throw IntegrationError("keychain-unavailable") }
         registryKey = nil
+    }
+
+    func secretConnections() throws -> [String] {
+        if locked { throw IntegrationError("keychain-unavailable") }
+        return Array(secrets.keys)
     }
 
     func readSecret(_ connection: String) throws -> ConnectionSecret? {

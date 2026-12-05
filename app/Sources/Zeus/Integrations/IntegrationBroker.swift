@@ -281,6 +281,12 @@ final class IntegrationBroker {
                 bye(channel, "tab-closed")
             }
             for pid in launchers.keys where !live.contains(pid) { launchers[pid] = nil; tickets.forget(session: pid) }
+            for channel in channels.values where channel.role == .launcher {
+                if let known = list.first(where: { $0.pid == channel.session })?.launchID, let launch = channel.launchID, known != launch {
+                    IntegrationTrace.log("launcher of session \(channel.session) has another launch ID")
+                    bye(channel, "protocol-error")
+                }
+            }
         }
     }
 
@@ -289,7 +295,12 @@ final class IntegrationBroker {
     private func handle(_ line: Data, on channel: BrokerChannel) {
         guard let message = IntegrationJSON.object(line), let id = IntegrationJSON.int(message["id"]), id > 0,
               let op = message["op"] as? String else {
-            if channel.role == .none { refuse(channel, nil, IntegrationError("unauthorized")); closeChannel(channel); return }
+            if channel.role == .none {
+                IntegrationTrace.log("first message refused: not a request")
+                refuse(channel, nil, IntegrationError("unauthorized"))
+                closeChannel(channel)
+                return
+            }
             refuse(channel, IntegrationJSON.int(IntegrationJSON.object(line)?["id"]), IntegrationError("bad-request"))
             return
         }
@@ -391,6 +402,7 @@ final class IntegrationBroker {
                                        launcherExecutable: launcherPeer.executable, facts: facts) {
             case .tryAgain:
                 // The ticket stays valid: the launcher has not reported the new Claude Code process yet.
+                IntegrationTrace.log("adapter of session \(ticket.session): try again")
                 refuse(channel, id, IntegrationError("try-again"))
                 closeChannel(channel)
             case .unauthorized:

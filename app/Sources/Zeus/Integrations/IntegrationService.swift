@@ -339,8 +339,9 @@ extension IntegrationBroker {
     /// Reset: signs out of each connection, deletes the registry and its key, and starts an empty registry. It works also
     /// when the registry is damaged.
     func reset() throws {
-        var ids: [String] = []
-        if case let (.ok, body?) = readRegistry() { ids = body.connections.map(\.id) }
+        // Every connection item of the service, also those of a damaged registry.
+        var ids = Set((try? keys.secretConnections()) ?? [])
+        if case let (.ok, body?) = readRegistry() { ids.formUnion(body.connections.map(\.id)) }
         for id in ids {
             let secret = try? keys.readSecret(id)
             try? keys.deleteSecret(id)

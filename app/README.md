@@ -246,6 +246,15 @@ A small native macOS app (Swift, AppKit, and SwiftUI) that starts Zeus without T
   A finished run shows a macOS banner as the rule's **notify** and the notification settings say; a click opens the results page at that run, and **Continue in a new chat** opens a chat in the rule's project with the result in its message box, not sent.
   At document start, every Zeus page gets `window.zeusApp.automations = {version: 1}`.
   [docs/automations.md](../docs/automations.md) is the contract with Zeus Editor and Zeus: the files, `zeus run`, its exit codes, and the page messages and events.
+- **Integrations.** Settings > Integrations of Zeus Editor connects the apps that a chat can read, shared per client project: Jira Cloud, read only, first (`Sources/Zeus/Integrations`).
+  A broker in the app serves a Unix socket in `~/Library/Application Support/Zeus/Integrations`; each Standard tab gets its path, and the MCP adapter of the tab's Claude Code asks the broker for each read.
+  The broker authenticates each caller by its place in the process tree, asks zeus for the chat's project and policy for each call, checks the project grant, calls Atlassian, and returns a bounded excerpt with its source URL.
+  The sign-in (OAuth with PKCE, in the system browser) keeps its refresh token in the login keychain; the connections and their grants are in `registry.json`, signed with a key in the keychain.
+  Each access increase needs a native sheet of the app, so a page alone can never grant access.
+  EU tabs and automation runs never get integrations.
+  Release builds offer no provider yet: Atlassian waits for Apolix IT's tenant check (`IntegrationProviders.released`).
+  At document start, every Zeus page gets `window.zeusApp.integrations = {version: 1}`.
+  [docs/integrations.md](../docs/integrations.md) describes the broker, the registry, the sign-in, the Atlassian binding, and the page bridge.
 - **Links.** Pages on 127.0.0.1 stay in the app (pop-ups open in a new app window). Other links open in the default browser.
 
 ## Build
@@ -298,7 +307,11 @@ With it, `ZEUS_APP_TEST_BANNER_PERMISSION=granted|denied|not-determined` gives t
 `ZEUS_APP_TEST_ID=<id>` makes the test actions reach only this app copy.
 `ZEUS_APP_TEST_VAULT_AUTH=allow|cancel|fail` replaces Touch ID for the EU vault with that answer (the test action `test-vault-auth:<answer>` changes it).
 `ZEUS_APP_TEST_JAIL=1` starts Standard sessions in the read block also on a Mac without an EU vault.
-`ZEUS_APP_TEST_KEYCHAIN=/path/to/file.keychain-db` keeps the EU vault key in that keychain file instead of the login keychain.
+`ZEUS_APP_TEST_KEYCHAIN=/path/to/file.keychain-db` keeps the EU vault key and the integration items in that keychain file instead of the login keychain.
+`ZEUS_APP_TEST_KEYCHAIN_NO_UI=1` turns each macOS keychain question of the integrations into `keychain-unavailable`.
+`ZEUS_APP_TEST_PROVIDERS=atlassian` turns on the Atlassian provider of the integrations, which release builds do not offer yet.
+`ZEUS_APP_TEST_ATLASSIAN_URL=http://127.0.0.1:<port>` replaces the Atlassian endpoint and its pinned hosts with a stand-in (`app/test/integrations/atlassian-standin.py`).
+`ZEUS_APP_TEST_INTEGRATIONS_BROWSER=follow` makes the app follow the sign-in URL itself instead of opening the browser.
 `ZEUS_APP_DEFAULTS_SUITE=<domain>` makes the app read and write its settings (`setupDone`, `showMenuBar`, the dictation settings, and the notification settings) in that defaults domain instead of `io.github.theo-henry.zeus`.
 `ZEUS_APP_TEST_BACKGROUND=1` makes the app never come to the front: it does not activate and puts its windows behind the windows of other apps.
 Its pages keep running and drawing while other windows cover them.
@@ -435,6 +448,20 @@ The unit part (`Sources/Zeus/AutomationSchedule.swift`) checks the rules file, t
 The end-to-end part builds the debug app and runs its LaunchAgent tick (`Zeus --automations-tick`) against a temporary home folder with a fake `zeus run`: a tick without automations that makes no file, the catch-up after days off, the run records and arguments, the exit codes, the banners, the timeout, an interrupted run, no network, the lock, the retention, a broken rules file, pause and delete, an EU rule, and the LaunchAgent file (`ZEUS_APP_TEST_LAUNCHCTL=trace`: no real `launchctl`).
 `app/test/sim/run.sh` (Scenario 4b) tests the page bridge, **Run now**, the run events, the banner, **Continue in a new chat**, and the banner click in the real app.
 
+## Test the integrations
+
+```bash
+app/test/integrations/run.sh unit
+app/test/integrations/run.sh e2e
+app/test/sim/run.sh --integrations [screenshot-folder]
+```
+
+The tests use only stand-ins: the Atlassian stand-in (`app/test/integrations/atlassian-standin.py`), a stub `zeus` launcher with a stub Claude Code and a stub MCP adapter (`app/test/integrations/stubs`), a stub `scripts/zeus.py` for the policy query, and a test keychain.
+The unit part builds the broker files without the app: the registry and its MAC, grants, the caller rules against fake process tables, tickets, the broker over its socket, the sign-in checks, the JQL builder, ADF to text, the output bounds, and the error mapping.
+The end-to-end part builds the debug app and checks the sign-in, grants, calls with their sources, each refusal without a provider call, the provider errors, refresh rotation, a reconnect, the keychain states, sign-out, and an audit and a trace without client text.
+The simulated Mac part checks the page bridge and the native sheets: messages from a pop-up, an artifact frame, or another local page are ignored, Return presses Cancel, and **Open in a new tab** keeps the draft.
+[docs/integrations.md](../docs/integrations.md) lists what each part checks.
+
 ## Test the EU week
 
 ```bash
@@ -546,6 +573,7 @@ app/test/sim/run.sh --eu [screenshot-folder]   # EU mode only
 app/test/sim/run.sh --vault [screenshot-folder]   # EU vault and Standard read block only
 app/test/sim/run.sh --signin [screenshot-folder]   # Google sign-in step of the setup only
 app/test/sim/run.sh --quit [screenshot-folder]   # quit question whose window closes only
+app/test/sim/run.sh --integrations [screenshot-folder]   # Settings > Integrations bridge and sheets only
 ```
 
 The test runs the app (behind the other apps) and the bundled installer with `HOME` set to an empty temporary folder, and with
