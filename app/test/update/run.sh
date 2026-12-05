@@ -522,10 +522,11 @@ if wants upgrade; then
     ( sleep "$CASE_LIMIT" >/dev/null 2>&1; touch "$WORK/$1/timed-out"; stop_copies "$APPS" ) &
     CASE_WATCHDOG=$!
   }
-  # A checksum of every user data file, with its path.
+  # A checksum of every user data file, with its path. The files that the app itself writes at each start are not user
+  # data: the update files, and the automation tick's state and lock (written at each tick, also with no rules).
   user_data() {
     (cd "$SANDBOX" && find Code .claude "Library/Application Support/Zeus" "Library/Saved Application State" -type f \
-      ! -name update.json ! -name update.lock -print0 |
+      ! -name update.json ! -name update.lock ! -name automation-state.json ! -name automations.lock -print0 |
       sort -z | xargs -0 shasum -a 256)
   }
   # The one-line install, stopped after 5 minutes. The app that it opens gets the test environment.
