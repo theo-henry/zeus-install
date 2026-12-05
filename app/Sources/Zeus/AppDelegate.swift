@@ -59,6 +59,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         statusMenu.app = self
         statusMenu.update()
         AppUpdate.shared.app = self
+        UpdateCenter.shared.app = self
         // Before a banner click that started the app can come in.
         TabNotifier.shared.chatPages = { [weak self] in self?.chatPages ?? [] }
         TabNotifier.shared.openTab = { [weak self] id in self?.openTab(id: id) }
@@ -110,16 +111,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             return
         }
 
-        // Updates install only here, before any Zeus session starts.
+        // An update installs by itself only here, before any Zeus session starts. Later updates wait for a click.
         apply(.launchUpdateStarted)
-        Updater.checkAtLaunch { [weak self] relaunching in
+        var launchOutcome: UpdateCheckOutcome?
+        Updater.checkAtLaunch(onChecked: { list in
+            launchOutcome = Updater.outcome(list)
+            UpdateCenter.shared.record(list, source: "launch")
+        }) { [weak self] relaunching in
             guard let self, !relaunching else { return }
-            self.startZeus()
+            self.startZeus(launchChecked: true, launchOutcome: launchOutcome)
         }
     }
 
-    private func startZeus(restoring: Bool = false) {
+    /// `launchChecked`: the launch checked for an update, with this result (nil: the check read no release list).
+    private func startZeus(restoring: Bool = false, launchChecked: Bool = false, launchOutcome: UpdateCheckOutcome? = nil) {
         apply(.zeusStarted)
+        // The checks for an update while Zeus runs: every 4 hours, after a wake, and soon after a launch without an answer.
+        UpdateCenter.shared.start(launchChecked: launchChecked, launchOutcome: launchOutcome)
         let firstSetup = setupNeeded
         if firstSetup {
             showSetup(nil)
@@ -159,6 +167,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         AutomationCenter.shared.stopForQuit()
         SpeechService.shared.cancelAll(reason: "app quits")
         DictationRuntime.shared.shutdown()
+        UpdateLog.shared.flush()
     }
 
     /// A click on the Dock icon while no window is open.
@@ -645,6 +654,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     /// The key window, or the front window of the app while another app is active.
     private var frontWindow: NSWindow? { NSApp.keyWindow ?? NSApp.orderedWindows.first }
     private var keyChatWindow: ChatWindowController? { frontWindow?.windowController as? ChatWindowController }
+    /// The chat window in front, or the last chat window that opened: the update pop-up shows there.
+    var frontChatWindow: ChatWindowController? {
+        keyChatWindow ?? (NSApp.orderedWindows.lazy.compactMap { $0.windowController as? ChatWindowController }.first { $0.window?.isVisible == true })
+    }
     private var keyChatTab: ChatTab? { keyChatWindow?.selectedTab }
 
     @objc func showSetup(_ sender: Any?) {
@@ -1272,6 +1285,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             case "test-rename-save": self.chatTabs.last.map { $0.host?.endRename($0, name: argument) }
             case "toggle-menubar": self.toggleMenuBar(nil)
             // Not from inside this main-queue block: quitting waits for callbacks on the main queue.
+            // The update button of the last chat window: "test-update-button" writes its state, "test-update-click" clicks
+            // it, "test-update-press:<update|check|close>" presses a button of its pop-up, "test-update-text" writes the
+            // pop-up's text, "test-update-menu" is Zeus > Check for Updates…, and "test-wake" is a wake of the Mac.
+            case "test-update-button":
+                Trace.log("update button: state \(self.chatWindows.last?.updateButton.state ?? "no window")")
+            case "test-update-click": self.chatWindows.last?.updateButton.togglePopover()
+            case "test-update-press": self.chatWindows.last?.updateButton.press(argument)
+            case "test-update-text":
+                Trace.log("update button: text \(self.chatWindows.last?.updateButton.popoverText ?? "no window")")
+            case "test-update-menu": self.checkForUpdates(nil)
+            case "test-wake":
+                NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didWakeNotification, object: NSWorkspace.shared)
             case "quit": NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: 0)
             case "test-power-off":
                 NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.willPowerOffNotification, object: NSWorkspace.shared)
@@ -1282,6 +1307,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
 
     // MARK: Menu actions
+
+    /// Zeus > Check for Updates…: the result shows in the update pop-up, also when the check failed.
+    @objc func checkForUpdates(_ sender: Any?) {
+        guard case .running = lifecycle.app else { return }
+        UpdateCenter.shared.checkNow()
+    }
 
     @objc private func toggleMenuBar(_ sender: Any?) {
         Preferences.showMenuBar.toggle()
@@ -1367,6 +1398,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
+        case #selector(checkForUpdates(_:)):
+            if case .running = lifecycle.app { return !lifecycle.app.blocksSessions }
+            return false
         case #selector(toggleMenuBar(_:)):
             menuItem.state = Preferences.showMenuBar ? .on : .off
         case #selector(keepInDock(_:)):
@@ -1388,6 +1422,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
         let app = NSMenu(title: "Zeus")
         app.addItem(withTitle: "About Zeus", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        app.addItem(withTitle: "Check for Updates…", action: #selector(checkForUpdates(_:)), keyEquivalent: "")
         app.addItem(.separator())
         app.addItem(withTitle: "Settings…", action: #selector(openSettings(_:)), keyEquivalent: ",")
         app.addItem(withTitle: "Zeus Setup…", action: #selector(showSetup(_:)), keyEquivalent: "")

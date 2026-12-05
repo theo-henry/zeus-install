@@ -6,7 +6,7 @@ A small native macOS app (Swift, AppKit, and SwiftUI) that starts Zeus without T
   copies itself to `/Applications` (`~/Applications` without administrator rights), opens the copy, and quits.
   A copy in Downloads goes to the Trash. Development versions turn this off, and so do `ZEUS_APP_TRACE` and `ZEUS_APP_NO_MOVE=1` in debug builds.
 - **Updates.** At each start, before any chat window or Zeus session opens, the app asks the private zeus repo for the newest release with a tag `app-v<version>` (`gh api`, with the user's GitHub CLI login; the app holds no token).
-  While it checks, the app shows the loading screen (the Zeus globe) with "Checking for updates…"; the check stops after 5 s, and the app then starts its current version.
+  While it checks, the app shows the loading screen (the Zeus globe) with "Checking for updates…"; the check stops after 10 s, and the app then starts its current version.
   When that version is higher, the loading screen shows "Downloading Zeus X.Y.Z…", the app downloads `Zeus.zip` and `Zeus.zip.sha256` (`gh release download`), and checks the checksum, the zip, the bundle identifier, the version, and the signature.
   Then it swaps the new app into the place of the running app in one rename (`renamex_np` with `RENAME_SWAP`), opens the new copy, and waits up to 20 s for the new copy to confirm in `~/Library/Application Support/Zeus/update.json`.
   After the confirmation, it removes the old copy and quits; without it, it stops the new copy, swaps the old app back, and starts as before.
@@ -14,15 +14,27 @@ A small native macOS app (Swift, AppKit, and SwiftUI) that starts Zeus without T
   The file has one stage (`Sources/Zeus/UpdateHandoff.swift`): `swapped`, `newCopyStarted` (with the process ID of the new copy), `confirmed`, or `rolledBack` (with the end of the mark).
   The old copy, the new copy, and `install.sh` change the stage only through its legal transitions, under the lock `update.lock` in the same folder, so a confirmation and a roll back at the same moment cannot both win.
   The file also keeps the fields `confirmed`, `newPID`, and `rolledBack` of app versions before the stage, so that such a version can be the old or the new copy.
-  Offline, without `gh`, without access, or with any error, the app starts its current version and shows nothing.
+  Offline, without `gh`, without access, or with any error, the app starts its current version; the update button and the settings show the result of the last check (see below).
   Development versions (such as `0.0.0-dev`), a read-only app folder, and `ZEUS_APP_NO_UPDATE=1` (debug builds) turn the check off.
+- **Update button.** While the app runs, it checks for a new release in the background, off the main queue (`Sources/Zeus/UpdateCenter.swift`, `Sources/Zeus/UpdateCheck.swift`): every 4 hours, after each wake of the Mac, and 30 s after a launch check that got no answer.
+  It reads the releases only when the last answer of GitHub is older than 4 hours, or 30 minutes after a failed check; it counts with the clock, so a Mac that was off for days checks at its first wake or timer tick (every 15 minutes).
+  A background check installs nothing.
+  When a newer release exists, each chat window shows the **Update** button in its title bar, left of the `Standard | EU` control (`Sources/Zeus/UpdateButton.swift`).
+  A click opens a pop-up with the new version, its release notes, and the last check; **Update and Restart** runs **Update now** of the settings (below): download, wait for the tabs, keep the tabs, swap, restart.
+  While the update runs, the button shows a spinner and the pop-up the step; when the update does not finish, the button says **Update failed** and the pop-up says why.
+  **Zeus > Check for Updates…** checks at once and shows the result in the same pop-up, also an error ("GitHub did not answer", "no access to the Zeus releases").
+  The last check is in `~/Library/Application Support/Zeus/update-check.json`: when it ended, its result, and the newest release of the last answer of GitHub.
+  A failed check keeps the release on offer and never says "up to date"; a copy that never got an answer never says "up to date".
+- **Update log.** Every build, also a release build, writes the update lines of the trace (`update:`, `update window:`, `app update:`, `update check:`, `update button:`), and only those, to `~/Library/Logs/zeus-install/zeus-app.log` (**Help > Open Install Logs**).
+  At 256 KB the log becomes `zeus-app.log.1`, and the one before it goes.
 - **Update from the settings.** **Check for updates** and **Update now** in the settings of the chat and Zeus Editor pages ask the app about the app (`Sources/Zeus/AppUpdate.swift`).
   At document start, every Zeus page gets `window.zeusApp.update = {version: 1}`.
   A page posts `{type: "app-update-check"}` to `window.webkit.messageHandlers.zeusApp`; the app asks the zeus repo for its `app-v` releases (as at launch, but it waits up to 12 s, because the page waits 15 s)
-  and answers in that page with `window.zeusApp.onUpdateEvent({type: "app-update-check", status, version, latest, notes, available, error?, message?})` (the contract of zeus-editor, `docs/chat.md`).
+  and answers in that page with `window.zeusApp.onUpdateEvent({type: "app-update-check", status, version, latest, notes, available, error?, message?, lastCheck?})` (the contract of zeus-editor, `docs/chat.md`).
   `status` is `current`, `available` (the app can install `latest` now), or `error`.
   `version` is the installed version, `latest` is the newest app release (or null), `notes` has the release notes of each release newer than `version` (an array), and `available` is true when the app can install `latest` now.
   When `status` is `error`, `error` is `no-gh`, `unreachable` (no answer from GitHub, or no access), `no-release`, `development` (a development build), or `cannot-update` (a read-only app folder, or `ZEUS_APP_NO_UPDATE=1`), and `message` says it in words.
+  `lastCheck` is the last check of the app, also one in the background: `{at, result, latest?, text}`, with `result` `current`, `available`, `no-gh`, `no-access`, `timed-out`, `unreachable`, or `no-release`, and `text` such as "Last checked: 3 h ago, result: up to date".
   A page posts `{type: "app-update-apply"}` for **Update now**.
   The app asks for the releases (it waits up to 12 s) and answers in that page with `{type: "app-update-apply", status: "started" | "error", message?}` as soon as it finds the new release (`error` when it does not, or when this copy cannot update itself).
   The app downloads and checks the newest release as at launch, while the user keeps working.
@@ -264,6 +276,7 @@ It also starts a release build of the app with `ZEUS_APP_TRACE` and checks that 
 `ZEUS_APP_TRACE=/path/to/file` adds setup events, update events, session states, and page loads to the end of that file.
 `ZEUS_APP_REPO=owner/name` replaces the repo of the app releases, as in `install.sh`.
 `ZEUS_APP_NO_UPDATE=1` turns off the update check at start.
+`ZEUS_APP_UPDATE_INTERVAL_SECONDS`, `ZEUS_APP_UPDATE_TICK_SECONDS`, and `ZEUS_APP_UPDATE_RETRY_SECONDS` replace the 4 hours between two answers of GitHub, the 15-minute timer, and the 30 s wait after a launch check without an answer (`UpdateCenter`).
 `ZEUS_APP_EURO_RATE_URL=<url>` replaces the address of the ECB daily rates for the EU cost (a `file://` URL works).
 `ZEUS_APP_TEST_NO_CONFIRM=1` makes the new copy of an update not confirm, so that the old copy rolls back. That copy then starts nothing.
 `ZEUS_APP_INSTALLER=/path/to/install.sh` replaces the bundled installer.
@@ -361,6 +374,16 @@ It runs the installer steps with a PATH that has only a Python 3.9 and a fake gc
 Step 14 does not take that gcloud as installed and shows the gcloud error and the fix; the sign-in step says that gcloud does not run and asks nothing.
 With Anaconda in the home folder, step 14 runs gcloud with its Python (`CLOUDSDK_PYTHON`) and says so.
 It also checks `GcloudPython`, which finds the same Python for the commands that the app starts.
+
+## Test the update checks
+
+```bash
+app/test/update-check/run.sh
+```
+
+It tests `Sources/Zeus/UpdateCheck.swift` and the update log without app copies: the result of a check and the reason of a failed `gh api`, the record of the last check and its words (never "up to date" after a failed check, and the offer that a failed check keeps), when a background check is due, and the size limit of the update log.
+`app/test/update/run.sh button` (in `app/test/run-all.sh`) tests the update button with real app copies: the cases `button`, `button-timer`, and `button-failed`, which the part `settings` also runs.
+With `ZEUS_UPDATE_TEST_SHOTS=<folder>`, these cases save screenshots of the button and its pop-up (it needs Screen Recording permission).
 
 ## Test the update handoff
 

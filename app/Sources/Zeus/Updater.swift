@@ -4,14 +4,16 @@ import Darwin
 import Foundation
 
 /// Updates the app from the Zeus app releases in the private zeus repo (tags "app-v<version>", made by
-/// app/release.sh). It runs at launch, before any Zeus session starts, and when the user asks for it in the
-/// settings of a Zeus page (`AppUpdate`), which first ends the sessions and the new copy opens the same tabs again.
+/// app/release.sh). It runs at launch, before any Zeus session starts, and when the user asks for it: the update button
+/// in the title bar (`UpdateCenter`) or the settings of a Zeus page (`AppUpdate`), which first ends the sessions; the new
+/// copy opens the same tabs again. While the app runs, `UpdateCenter` checks for a new release in the background.
 ///
 /// It uses the user's own GitHub CLI login, so the app holds no token and only an account with access
-/// gets an update. Offline, without gh, without access, or with any error, the app starts its current
-/// version and says nothing. An update is downloaded, checked (checksum, zip, bundle identifier, version,
-/// signature), and swapped in place of the app in one rename. The old copy stays until the new copy has
-/// started and confirmed it; when the new copy does not start, the old copy is put back and runs.
+/// gets an update. Offline, without gh, without access, or with any error at launch, the app starts its current
+/// version; the update panel and the update button tell the result of the last check. An update is downloaded,
+/// checked (checksum, zip, bundle identifier, version, signature), and swapped in place of the app in one rename.
+/// The old copy stays until the new copy has started and confirmed it; when the new copy does not start, the old copy
+/// is put back and runs.
 /// The user's state (settings, workspace, sessions) is outside the app bundle and does not change.
 enum Updater {
     static let tagPrefix = "app-v"
@@ -23,7 +25,11 @@ enum Updater {
         #endif
         return "theo-henry/zeus"
     }
-    static let checkTimeout: TimeInterval = 5
+    /// The check at launch, while the loading screen shows. Without an answer in this time, the app starts its current
+    /// version and checks again in the background (`UpdateCenter`).
+    static let checkTimeout: TimeInterval = 10
+    /// A check in the background, while Zeus runs: nobody waits for it.
+    static let backgroundCheckTimeout: TimeInterval = 30
     /// The page of the settings gives up on the app after 15 s (zeus-editor, src/update-panel.js), so the checks that a
     /// page starts (Check for updates, Update now) end sooner.
     static let pageCheckTimeout: TimeInterval = 12
@@ -115,11 +121,14 @@ enum Updater {
 
     /// Checks for a newer app release and installs it. Calls `done(false)` on the main queue when the app
     /// continues with this version, or `done(true)` when a new copy runs and this copy quits.
-    static func checkAtLaunch(done: @escaping (Bool) -> Void) {
+    /// `onChecked` gets the result of the release read on the main queue, before `done`.
+    static func checkAtLaunch(onChecked: @escaping (ReleaseList) -> Void, done: @escaping (Bool) -> Void) {
         guard let reason = skipReason() else {
             UpdateWindow.shared.show()
             DispatchQueue.global(qos: .userInitiated).async {
-                let result = checkAndDownload(timeout: checkTimeout) { version in
+                let result = checkAndDownload(timeout: checkTimeout, onChecked: { list in
+                    DispatchQueue.main.async { onChecked(list) }
+                }) { version in
                     DispatchQueue.main.async { UpdateWindow.shared.showDownload(version: version) }
                 }
                 DispatchQueue.main.async {
@@ -170,19 +179,22 @@ enum Updater {
     }
 
     enum ReleaseList {
-        case failed(String)
+        /// `why`: the words of the trace.
+        case failed(UpdateCheckFailure, why: String)
         case releases([Release])
     }
 
     /// Off the main queue: the app releases (not drafts or pre-releases) of the zeus repo, newest first.
     static func listReleases(timeout: TimeInterval) -> ReleaseList {
-        guard let gh = findGH() else { return .failed("no gh") }
+        guard let gh = findGH() else { return .failed(.noGH, why: "no gh") }
         let list = run(gh, ["api", "repos/\(repo)/releases?per_page=100",
                             "--jq", "[.[] | select((.draft or .prerelease) | not) | {tag: .tag_name, notes: (.body // \"\")}]"],
-                       timeout: timeout)
-        guard list.status == 0 else { return .failed("no release list: status \(list.status)") }
+                       timeout: timeout, errors: true)
+        guard list.status == 0 else {
+            return .failed(.of(status: list.status, errors: list.errors), why: "no release list: status \(list.status)")
+        }
         guard let entries = (try? JSONSerialization.jsonObject(with: Data(list.output.utf8))) as? [[String: Any]] else {
-            return .failed("no release list: not JSON")
+            return .failed(.unreachable, why: "no release list: not JSON")
         }
         let releases = entries.compactMap { entry -> Release? in
             guard let tag = entry["tag"] as? String, tag.hasPrefix(tagPrefix),
@@ -192,13 +204,25 @@ enum Updater {
         return .releases(releases.sorted { $0.version > $1.version })
     }
 
-    /// Off the main queue: finds the newest release, then downloads and checks it. `onDownload` gets the
-    /// version before the download starts.
-    static func checkAndDownload(timeout: TimeInterval, onDownload: (String) -> Void) -> CheckResult {
+    /// The result of a release list for the installed version.
+    static func outcome(_ list: ReleaseList) -> UpdateCheckOutcome? {
+        guard let installed = Version(currentVersion) else { return nil }
+        switch list {
+        case .failed(let failure, _): return .failed(failure)
+        case .releases(let releases): return .from(newest: releases.first?.version, installed: installed)
+        }
+    }
+
+    /// Off the main queue: finds the newest release, then downloads and checks it. `onChecked` gets the result of the
+    /// release read, and `onDownload` the version before the download starts.
+    static func checkAndDownload(timeout: TimeInterval, onChecked: (ReleaseList) -> Void = { _ in },
+                                 onDownload: (String) -> Void) -> CheckResult {
         guard let current = Version(currentVersion) else { return .none("version \(currentVersion)") }
+        let list = listReleases(timeout: timeout)
+        onChecked(list)
         let releases: [Release]
-        switch listReleases(timeout: timeout) {
-        case .failed(let why): return .none(why)
+        switch list {
+        case .failed(_, let why): return .none(why)
         case .releases(let list): releases = list
         }
         guard let newest = releases.first?.version else { return .none("no app release") }
@@ -372,43 +396,40 @@ enum Updater {
     }
 
     /// Runs a tool without input and with a time limit. The output goes to a file, so a large output cannot block it.
-    private static func run(_ tool: String, _ arguments: [String], timeout: TimeInterval) -> (status: Int32, output: String) {
+    /// `errors`: the error output is kept too (else it is dropped). Status -2: the time limit ended the tool.
+    private static func run(_ tool: String, _ arguments: [String], timeout: TimeInterval,
+                            errors keepErrors: Bool = false) -> (status: Int32, output: String, errors: String) {
         let outputURL = FileManager.default.temporaryDirectory.appendingPathComponent("zeus-update-\(UUID().uuidString)")
+        let errorsURL = outputURL.appendingPathExtension("err")
         FileManager.default.createFile(atPath: outputURL.path, contents: nil)
-        defer { try? FileManager.default.removeItem(at: outputURL) }
-        guard let output = try? FileHandle(forWritingTo: outputURL) else { return (-1, "") }
+        if keepErrors { FileManager.default.createFile(atPath: errorsURL.path, contents: nil) }
+        defer {
+            try? FileManager.default.removeItem(at: outputURL)
+            try? FileManager.default.removeItem(at: errorsURL)
+        }
+        guard let output = try? FileHandle(forWritingTo: outputURL) else { return (-1, "", "") }
+        let errorOutput = keepErrors ? try? FileHandle(forWritingTo: errorsURL) : nil
         let process = Process()
         process.executableURL = URL(fileURLWithPath: tool)
         process.arguments = arguments
         process.environment = ShellEnvironment.make(extra: ["GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"])
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
-        do { try process.run() } catch { return (-1, "") }
+        process.standardError = errorOutput ?? FileHandle.nullDevice
+        do { try process.run() } catch { return (-1, "", "") }
         let deadline = Date().addingTimeInterval(timeout)
         while process.isRunning, Date() < deadline { usleep(50000) }
         if process.isRunning {
             process.terminate()
             process.waitUntilExit()
-            return (-2, "")
+            return (-2, "", "")
         }
         try? output.close()
-        return (process.terminationStatus, (try? String(contentsOf: outputURL)) ?? "")
+        try? errorOutput?.close()
+        // At most 4 KB of the error output: enough to see why gh failed.
+        let errors = keepErrors ? String(((try? String(contentsOf: errorsURL)) ?? "").prefix(4096)) : ""
+        return (process.terminationStatus, (try? String(contentsOf: outputURL)) ?? "", errors)
     }
-}
-
-/// A release version X.Y.Z. Development versions such as "0.0.0-dev" are not versions here.
-struct Version: Comparable, CustomStringConvertible {
-    let parts: [Int]
-
-    init?(_ text: String) {
-        let parts = text.split(separator: ".", omittingEmptySubsequences: false).map { Int($0) }
-        guard parts.count == 3, parts.allSatisfy({ $0 != nil && $0! >= 0 }) else { return nil }
-        self.parts = parts.map { $0! }
-    }
-
-    static func < (lhs: Version, rhs: Version) -> Bool { lhs.parts.lexicographicallyPrecedes(rhs.parts) }
-    var description: String { parts.map(String.init).joined(separator: ".") }
 }
 
 /// The window that shows the loading screen (the Zeus globe) while the app checks for an update and

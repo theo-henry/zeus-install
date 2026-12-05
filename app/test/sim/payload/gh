@@ -3,6 +3,8 @@
 # Releases: $ZEUS_SIM_STATE/releases.json is the answer of the releases API (filtered with --jq by the real jq),
 # and $ZEUS_SIM_STATE/releases/<tag>/ holds the assets of each release. "release create" keeps the assets in
 # $ZEUS_SIM_STATE/created/<tag>/. Each call is logged in $ZEUS_SIM_STATE/gh.log. Nothing reaches GitHub.
+# $ZEUS_SIM_STATE/releases-slow (seconds) makes the releases API answer late, and $ZEUS_SIM_STATE/releases-offline
+# makes it fail as without network.
 S="$ZEUS_SIM_STATE"
 printf '%s\n' "$*" >>"$S/gh.log"
 no_access() { [ -n "${ZEUS_SIM_NO_ACCESS:-}" ] && [ "$1" = "$ZEUS_SIM_NO_ACCESS" ]; }
@@ -37,6 +39,9 @@ case "${1:-} ${2:-}" in
   api\ repos/*/releases*)
     repo="${2#repos/}"
     repo="${repo%/releases*}"
+    # $S/releases-slow holds a number of seconds to wait before the answer; $S/releases-offline: no network.
+    [ -f "$S/releases-slow" ] && sleep "$(cat "$S/releases-slow")"
+    if [ -f "$S/releases-offline" ]; then echo "error connecting to api.github.com" >&2; exit 1; fi
     if no_access "$repo" || [ ! -f "$S/releases.json" ]; then echo "HTTP 404: Not Found" >&2; exit 1; fi
     filter="."
     [ "${3:-}" = "--jq" ] && filter="$4"

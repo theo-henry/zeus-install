@@ -4,7 +4,7 @@
 # (app/test/sim/payload/gh): no repo, release, or tag is made, and nothing is downloaded. Each part uses its own
 # temporary home folder; the real one is not used.
 #
-# Usage: app/test/update/run.sh [release] [globe] [install] [app] [upgrade] [settings]     (default: all six parts)
+# Usage: app/test/update/run.sh [release] [globe] [install] [app] [upgrade] [settings] [button]   (default: the first six)
 #   release   app/release.sh in a temporary copy of this repo. It builds the app for both architectures (slow).
 #   globe     app/check-globe-sync.sh (the release check of the globe and the loader colour) with a stubbed gh.
 #   install   install-app.sh on a simulated new Mac: the access check first, then the newest app release.
@@ -13,13 +13,16 @@
 #             keeps every user data file, opens an app that is up to date, and puts the old app back when the
 #             new app does not start.
 #   settings  "Check for updates" and "Update now" of a chat page: the app updates while tabs are open and opens
-#             the same tabs again (sessions resumed, project, name, unsent text), also after a roll back.
+#             the same tabs again (sessions resumed, project, name, unsent text), also after a roll back. The update
+#             button of the title bar: background checks (wake, timer, after a launch without an answer), its pop-up,
+#             Check for Updates…, "Update and Restart", and the update log.
+#   button    only the cases of the update button (button, button-timer, button-failed) of the settings part.
 #
 # Time limits: each app case stops all its app copies after ZEUS_UPDATE_TEST_CASE_LIMIT seconds (default 300) and fails,
 # and the whole test stops after ZEUS_UPDATE_TEST_LIMIT seconds (default 3600). ZEUS_UPDATE_TEST_TRACES=<folder>
 # keeps the trace and the session records of each app case there.
 # ZEUS_UPDATE_TEST_CASES="<case>..." runs only those cases of the settings part (settings, settings-current,
-# settings-noaccess, settings-starting, settings-rollback).
+# settings-noaccess, settings-starting, settings-rollback, button, button-timer, button-failed).
 
 # check runs its test, in single quotes, with eval; ShellCheck does not see the variables and calls in it.
 # shellcheck disable=SC2016,SC2034,SC2119,SC2120
@@ -132,7 +135,7 @@ publish() {
 
 app_version() { /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$1/Contents/Info.plist" 2>/dev/null; }
 
-if wants install || wants app || wants upgrade || wants settings; then
+if wants install || wants app || wants upgrade || wants settings || wants button; then
   echo "Building the development app"
   DEV_APP="$("$APP_DIR/dev-bundle.sh" 2>/dev/null | tail -1)"
 fi
@@ -297,7 +300,7 @@ if wants install; then
 fi
 
 # ---------------------------------------------------------------------------------------------------------
-if wants app || wants upgrade || wants settings; then
+if wants app || wants upgrade || wants settings || wants button; then
   BIN="$WORK/bin"
   mkdir -p "$BIN"
   cat >"$WORK/act.swift" <<'SWIFT'
@@ -307,6 +310,29 @@ DistributedNotificationCenter.default().postNotificationName(Notification.Name("
     object: CommandLine.arguments[1], userInfo: nil, deliverImmediately: true)
 SWIFT
   swiftc -O -o "$BIN/act" "$WORK/act.swift" 2>/dev/null
+  # The windows of a process, on all levels (a pop-up has its own window): "<id> <layer>".
+  cat >"$WORK/windows.swift" <<'SWIFT'
+import CoreGraphics
+let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+let pid = Int(CommandLine.arguments[1]) ?? -1
+for w in list where (w[kCGWindowOwnerPID as String] as? Int) == pid {
+    print(w[kCGWindowNumber as String] ?? 0, w[kCGWindowLayer as String] ?? 0)
+}
+SWIFT
+  swiftc -O -o "$BIN/windows" "$WORK/windows.swift" 2>/dev/null
+  # shot <name>: with ZEUS_UPDATE_TEST_SHOTS=<folder>, a screenshot of each window of the app (the chat window, and a
+  # pop-up that shows) as <name>-<n>.png. It needs Screen Recording permission; a failed capture is not a failed check.
+  shot() {
+    [ -n "${ZEUS_UPDATE_TEST_SHOTS:-}" ] || return 0
+    mkdir -p "$ZEUS_UPDATE_TEST_SHOTS"
+    sleep 0.8
+    local n=0 id layer
+    while read -r id layer; do
+      n=$((n + 1))
+      screencapture -x -o -l "$id" "$ZEUS_UPDATE_TEST_SHOTS/$1-$n-layer$layer.png" 2>/dev/null || echo "    (screenshot $1 not saved)"
+    done < <("$BIN/windows" "$APP_PID")
+    return 0
+  }
 
   # app_case <name> <installed version>: the app in a simulated Applications folder, with a simulated GitHub CLI.
   app_case() {
@@ -523,10 +549,10 @@ if wants upgrade; then
     CASE_WATCHDOG=$!
   }
   # A checksum of every user data file, with its path. The files that the app itself writes at each start are not user
-  # data: the update files, and the automation tick's state and lock (written at each tick, also with no rules).
+  # data: the update files (also the record of the last update check), and the automation tick's state and lock (written at each tick, also with no rules).
   user_data() {
     (cd "$SANDBOX" && find Code .claude "Library/Application Support/Zeus" "Library/Saved Application State" -type f \
-      ! -name update.json ! -name update.lock ! -name automation-state.json ! -name automations.lock -print0 |
+      ! -name update.json ! -name update.lock ! -name update-check.json ! -name automation-state.json ! -name automations.lock -print0 |
       sort -z | xargs -0 shasum -a 256)
   }
   # same_user_data: the user data is the same as $BEFORE; else it shows the files that changed.
@@ -668,12 +694,16 @@ if wants upgrade; then
 fi
 
 # ---------------------------------------------------------------------------------------------------------
-if wants settings; then
+if wants settings || wants button; then
   echo
-  echo "Part 5: the update from the settings of a Zeus page"
+  echo "Part 5: the update from the settings of a Zeus page and from the update button"
   REAL_NODE="$(command -v node)"
   # wanted_case <name>: ZEUS_UPDATE_TEST_CASES (case names, separated by spaces) runs only those cases of this part.
-  wanted_case() { [ -z "${ZEUS_UPDATE_TEST_CASES:-}" ] || case " $ZEUS_UPDATE_TEST_CASES " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
+  # The part "button" alone runs only the cases of the update button.
+  wanted_case() {
+    if ! wants settings; then case "$1" in button*) ;; *) return 1 ;; esac; fi
+    [ -z "${ZEUS_UPDATE_TEST_CASES:-}" ] || case " $ZEUS_UPDATE_TEST_CASES " in *" $1 "*) return 0 ;; *) return 1 ;; esac
+  }
   # chat_case <name> <installed version>: an app case after the Zeus setup, with a simulated zeus that serves a chat page.
   chat_case() {
     app_case "$1" "$2"
@@ -819,8 +849,129 @@ if wants settings; then
     check "without access, the app opens the chat" 'wait_count "state: running" 1 60 && wait_count "hand-over" 1 30'
     rm "$STATE/releases.json"
     act 'test-post:{"type":"app-update-check"}'
-    check "Check for updates without an answer from GitHub says so" \
-      'wait_for "app update: answer error - available=false error=unreachable" 30 && update_page_has "\"type\":\"app-update-check\"" "\"status\":\"error\"" "\"error\":\"unreachable\"" "GitHub did not answer"'
+    check "Check for updates without access to the releases says so" \
+      'wait_for "app update: answer error - available=false error=unreachable" 30 && update_page_has "\"type\":\"app-update-check\"" "\"status\":\"error\"" "\"error\":\"unreachable\"" "GitHub gave no access to the Zeus releases"'
+    check "the page gets the last check, which is not up to date" \
+      'update_page_has "\"lastCheck\":{" "\"result\":\"no-access\"" "result: no access to the Zeus releases" && ! update_page_has "up to date"'
+    touch "$STATE/releases-offline"
+    act 'test-post:{"type":"app-update-check"}'
+    check "Check for updates offline says that GitHub did not answer" \
+      'wait_count "app update: answer error - available=false error=unreachable" 2 30 && update_page_has "GitHub did not answer" "\"result\":\"unreachable\""'
+    quit_chats
+  fi
+
+  # The update button of the title bar: a background check (after a wake, or on the timer) finds a new release, the button
+  # shows, and its "Update and Restart" updates the app and opens the same tabs again.
+  if wanted_case button; then
+    chat_case button 1.0.0
+    releases "$STATE" "app-v1.0.0:false:false"
+    launch ZEUS_APP_UPDATE_INTERVAL_SECONDS=4 ZEUS_APP_UPDATE_TICK_SECONDS=3600
+    check "the app is up to date at launch and opens the chat" \
+      'wait_for "update: none (up to date)" 60 && wait_for "update check: launch result=current latest=1.0.0 offer=-" 5 && wait_count "state: running" 1 60 && wait_count "hand-over" 1 30'
+    act test-update-button
+    check "without a newer release, the title bar shows no update button" 'wait_for "update button: state hidden" 10'
+    check "the app does not ask GitHub again soon after the launch answer" '! grep -q "update check: after-launch" "$TRACE"'
+    releases "$STATE" "app-v1.0.0:false:false" "app-v1.1.0:false:false"
+    publish "$STATE" app-v1.1.0 1.1.0
+    sleep 5
+    act test-wake
+    check "after a wake, the app checks in the background and finds the new release" \
+      'wait_for "update check: wake starts" 10 && wait_for "update check: wake result=available latest=1.1.0 offer=1.1.0" 30'
+    check "it downloads and installs nothing by itself" '! grep -q "release download" "$STATE/gh.log" && [ "$(app_version "$APPS/Zeus.app")" = 1.0.0 ]'
+    act test-update-button
+    check "the title bar shows the update button with the new version" 'wait_for "update button: state Update offer=1.1.0 pop-up=-" 10'
+    shot button
+    check "a second tab opens, with unsent text" 'act new-chat && wait_count "state: running" 2 60 && wait_count "hand-over" 2 30 && act test-draft'
+    act test-update-click
+    check "a click opens the pop-up with the new version" 'wait_for "update button: pop-up Zeus 1.1.0 is available" 10'
+    shot button-pop-up
+    act test-update-text
+    check "the pop-up says what the update does and when Zeus checked" \
+      'wait_for "update button: text Zeus 1.1.0 is available | You have Zeus 1.0.0. Zeus downloads 1.1.0" 10 &&
+       grep "update button: text" "$TRACE" | tail -1 | grep -q "Last checked: just now, result: Zeus 1.1.0 is available."'
+    act test-update-press:update
+    check "Update and Restart runs the update of the settings" \
+      'wait_for "update button: update 1.1.0" 10 && wait_for "app update: apply" 10 && wait_for "update: downloading app-v1.1.0" 60'
+    check "the new copy starts and confirms the update" 'wait_for "update: confirmed 1.0.0 -> 1.1.0" 120 && wait_for "update: done 1.0.0 -> 1.1.0" 120'
+    check "the app is now version 1.1.0 and the old copy has quit" \
+      '[ "$(app_version "$APPS/Zeus.app")" = 1.1.0 ] && sleep 1 && ! kill -0 "$APP_PID" 2>/dev/null && grep -q "launched: version=1.1.0" "$TRACE"'
+    check "the new copy opens the same two tabs, with their sessions and unsent text" \
+      'wait_for "restore: 2 tabs in 1 windows" 60 && wait_count "resume=.* ok" 2 60 && [ "$(resumed_ids)" = "$(first_ids 2)" ] &&
+       wait_count "message box text back=true" 1 60'
+    act test-update-button
+    check "the new copy shows no update button" 'wait_count "update button: state hidden" 2 10'
+    check "the update log of the sandbox home has the update lines of both copies, and only those" \
+      'LOG="$SANDBOX/Library/Logs/zeus-install/zeus-app.log" && grep -q "update check: wake result=available" "$LOG" &&
+       grep -q "update: confirmed 1.0.0 -> 1.1.0" "$LOG" && grep -q "update: done 1.0.0 -> 1.1.0" "$LOG" &&
+       ! grep -v " update: \| update window: \| app update: \| update check: \| update button: " "$LOG" | grep -q .'
+    quit_chats
+  fi
+
+  # The timer: a running app finds a new release without a wake.
+  if wanted_case button-timer; then
+    chat_case button-timer 1.0.0
+    releases "$STATE" "app-v1.0.0:false:false"
+    launch ZEUS_APP_UPDATE_INTERVAL_SECONDS=2 ZEUS_APP_UPDATE_TICK_SECONDS=2
+    check "the app opens the chat" 'wait_for "update: none (up to date)" 60 && wait_count "state: running" 1 60 && wait_count "hand-over" 1 30'
+    releases "$STATE" "app-v1.0.0:false:false" "app-v1.1.0:false:false"
+    check "the timer finds the new release" 'wait_for "update check: tick result=available latest=1.1.0 offer=1.1.0" 30'
+    act test-update-button
+    check "the title bar shows the update button" 'wait_for "update button: state Update offer=1.1.0" 10'
+    quit_chats
+  fi
+
+  # A launch check without an answer in 10 s: the app starts its current version, checks again in the background, and shows
+  # the update button. A failed check never says "up to date", and it keeps the release on offer.
+  if wanted_case button-failed; then
+    chat_case button-failed 1.0.0
+    releases "$STATE" "app-v1.0.0:false:false" "app-v1.1.0:false:false"
+    publish "$STATE" app-v1.1.0 1.1.0
+    echo 15 >"$STATE/releases-slow"
+    launch ZEUS_APP_UPDATE_RETRY_SECONDS=2
+    check "a launch check without an answer in 10 s starts the current version" \
+      'wait_for "update: none (no release list: status -2)" 30 && wait_for "update check: launch result=timed-out latest=- offer=-" 5 &&
+       wait_count "state: running" 1 60 && [ "$(app_version "$APPS/Zeus.app")" = 1.0.0 ]'
+    LAUNCH_TOOK="$(awk '/update window: checking/ {a=$1} /update: none \(no release list: status -2\)/ {b=$1} END {print a" "b}' "$TRACE")"
+    check "the launch check waited about 10 s" \
+      'python3 -c "import sys,datetime as d; a,b=[d.datetime.fromisoformat(x.replace(\"Z\",\"+00:00\")) for x in sys.argv[1:3]]; t=(b-a).total_seconds(); sys.exit(0 if 9 <= t <= 14 else 1)" $LAUNCH_TOOK'
+    act test-update-button
+    check "no update button and no up to date after a check without an answer" 'wait_for "update button: state hidden" 10'
+    rm "$STATE/releases-slow"
+    check "the app checks again in the background soon after the start" \
+      'wait_for "update check: no answer at launch; checking again in 2 s" 5 && wait_for "update check: after-launch result=available latest=1.1.0 offer=1.1.0" 30'
+    act test-update-button
+    check "the title bar then shows the update button" 'wait_for "update button: state Update offer=1.1.0" 10'
+    touch "$STATE/releases-offline"
+    act test-update-menu
+    check "Check for Updates… offline shows the error, and the release stays on offer" \
+      'wait_for "update check: menu result=unreachable latest=1.1.0 offer=1.1.0" 30 && act test-update-text &&
+       wait_for "update button: text Zeus 1.1.0 is available" 10 && grep "update button: text" "$TRACE" | tail -1 | grep -q "Zeus could not check for updates: GitHub did not answer." &&
+       ! grep "update button: text" "$TRACE" | tail -1 | grep -q "up to date"'
+    shot failed-offer-pop-up
+    act test-update-press:close
+    releases "$STATE" "app-v1.0.0:false:false"
+    rm "$STATE/releases-offline"
+    act test-update-menu
+    check "Check for Updates… with an answer and no newer release says up to date" \
+      'wait_for "update check: menu result=current latest=1.0.0 offer=-" 30 && act test-update-text &&
+       wait_for "update button: text Zeus is up to date" 10'
+    act test-update-press:close
+    touch "$STATE/releases-offline"
+    act test-update-menu
+    check "Check for Updates… offline after an up to date answer shows the error and never up to date" \
+      'wait_count "update check: menu result=unreachable" 2 30 && act test-update-text && wait_for "update button: text Zeus could not check for updates" 10 && shot failed-pop-up &&
+       grep "update button: text" "$TRACE" | tail -1 | grep -q "result: GitHub did not answer" && ! grep "update button: text" "$TRACE" | tail -1 | grep -q "up to date"'
+    act test-update-press:close
+    sleep 1
+    act test-update-button
+    check "after the pop-up closes, no update button shows" 'wait_count "update button: state hidden" 2 10'
+    releases "$STATE"
+    rm "$STATE/releases-offline"
+    act test-update-menu
+    check "Check for Updates… with an answer but no app release shows the error and never up to date" \
+      'wait_for "update check: menu result=no-release" 30 && act test-update-text && wait_count "update button: text Zeus could not check for updates" 2 10 &&
+       grep "update button: text" "$TRACE" | tail -1 | grep -q "result: no Zeus app release was found" && ! grep "update button: text" "$TRACE" | tail -1 | grep -q "up to date"'
+    act test-update-press:close
     quit_chats
   fi
 

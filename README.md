@@ -54,9 +54,14 @@ While the app checks, it shows the Zeus globe with "Checking for updates…".
 When a newer version is available, the app downloads it and starts again in the new version.
 Your settings, your workspace, and your chats do not change.
 If the new version does not start, the app puts the old version back and starts it.
-When you are offline, or your account has no access, the app starts its current version and shows no message.
-While the app runs, **Check for updates** in the settings of the chat shows what is new, and **Update now** installs it.
+When you are offline, or your account has no access, the app starts its current version.
+While the app runs, it checks again every 4 hours and after your Mac wakes.
+When a new version is available, the **Update** button shows in the title bar of the chat window.
+Click it to see what is new, then click **Update and Restart**.
+**Zeus > Check for Updates…** checks at once and tells you the result, also when GitHub did not answer.
+**Check for updates** in the settings of the chat also shows what is new, and **Update now** installs it.
 The app waits until Zeus has finished its work in every tab, starts again in the new version, and opens the same tabs with their chats, projects, and unsent text.
+The app writes each update step to `~/Library/Logs/zeus-install/zeus-app.log` (**Help > Open Install Logs**).
 The Zeus content (`~/Code/zeus` and the plugins) updates itself each time Zeus starts, as before.
 
 ### You already have the Zeus app
