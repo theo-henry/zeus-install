@@ -93,8 +93,7 @@ final class IntegrationKeychain: RegistryKeyStore, ConnectionSecretStore {
 
     func readRegistryKey() throws -> RegistryKeyItem? {
         guard let data = try read(account: "registry-key") else { return nil }
-        // An item that does not parse is not a key: the registry is then damaged, and the reset writes a new one.
-        return RegistryKeyItem(data: data) ?? RegistryKeyItem(key: Data(), revision: Int.max)
+        return try RegistryKeyItem(stored: data)
     }
 
     func writeRegistryKey(_ item: RegistryKeyItem) throws {
