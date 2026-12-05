@@ -140,8 +140,8 @@ decide() {
 
 # Prints the numbers of the open alert issues.
 alert_issues() {
-  gh api "repos/$REPO/issues?state=open&per_page=100" --jq \
-    ".[] | select(.pull_request == null and ((.body // \"\") | contains(\"$ISSUE_MARK\"))) | .number"
+  gh api "repos/$REPO/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" --jq \
+    ".[] | select(.pull_request == null and .user.login == \"github-actions[bot]\" and ((.body // \"\") | contains(\"$ISSUE_MARK\"))) | .number"
 }
 
 issue_text() {

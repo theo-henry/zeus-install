@@ -198,10 +198,11 @@ report() { # report <action> <behind minutes> [released]
     SHA="$C5" RUN_URL=https://example.test/runs/7 SINCE=1003000 ZEUS_RECONCILE_NOW=1010000 \
     ZEUS_RECONCILE_RUN_URL=https://example.test/runs/99 "$SCRIPTS/release-reconcile.sh" report >"$WORK/report.out" 2>&1)
 }
-issues() { answer "repos/owner/zeus-install/issues?state=open&per_page=100" "$1"; }
-ALERT_ISSUE='{"number":12,"title":"The Zeus app release is behind main","body":"<!-- zeus-release-reconcile -->\ntext"}'
-OTHER_ISSUE='{"number":5,"title":"Other","body":"no mark"}'
-PULL='{"number":6,"title":"A PR","body":"<!-- zeus-release-reconcile -->","pull_request":{}}'
+issues() { answer "repos/owner/zeus-install/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" "$1"; }
+ALERT_ISSUE='{"number":12,"title":"The Zeus app release is behind main","user":{"login":"github-actions[bot]"},"body":"<!-- zeus-release-reconcile -->\ntext"}'
+OTHER_ISSUE='{"number":5,"title":"Other","user":{"login":"github-actions[bot]"},"body":"no mark"}'
+PULL='{"number":6,"title":"A PR","user":{"login":"github-actions[bot]"},"body":"<!-- zeus-release-reconcile -->","pull_request":{}}'
+SPOOF='{"number":7,"title":"Spoof","user":{"login":"someone"},"body":"<!-- zeus-release-reconcile -->"}'
 
 reset_fake
 issues "[$OTHER_ISSUE]"
@@ -224,6 +225,14 @@ check "it updates that issue and opens no second one" 'grep -qx "gh issue edit 1
 reset_fake
 issues "[$OTHER_ISSUE,$ALERT_ISSUE]"
 check "app released (action none): the alert issue is closed, success" 'report none 0 && grep -q "^gh issue close 12 -R owner/zeus-install" "$FAKE/calls" && ! grep -q "issue close 5" "$FAKE/calls"'
+
+reset_fake
+issues "[$SPOOF]"
+check "behind, only an issue with the mark from another author: a new alert issue is opened, that issue is not edited" '! report wait 500 && grep -q "^gh issue create" "$FAKE/calls" && ! grep -q "^gh issue edit" "$FAKE/calls"'
+
+reset_fake
+issues "[$SPOOF,$ALERT_ISSUE]"
+check "app released: an issue with the mark from another author is not closed" 'report none 0 && grep -q "^gh issue close 12" "$FAKE/calls" && ! grep -q "^gh issue close 7" "$FAKE/calls"'
 
 reset_fake
 issues "[$ALERT_ISSUE]"
