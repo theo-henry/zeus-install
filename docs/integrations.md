@@ -103,7 +103,7 @@ So a process of a chat (the same user) can neither add a grant nor put back an o
 | `ok` | The MAC and the revision check pass. No file and no key item is an empty registry. | |
 | `keychain-unavailable` | The Keychain is locked, or macOS did not give the key item. | Calls get `registry-error`; the page asks to unlock. Never a reset. |
 | `damaged` | Not JSON, no MAC, a MAC that differs, a file without a key item, a key item that this build cannot read (also when the file is missing), or a revision lower than the key item's. | Calls get `registry-error`; the page offers **Reset integrations**. |
-| `newer` | `version` greater than 1. | The app never writes the file. |
+| `newer` | `version` greater than 1, also with a key item that this build cannot read. | The app never writes the file. |
 | `unreadable` | The app cannot read the file. | Calls get `registry-error`. |
 
 A write writes the file (a temporary file, then a rename), then the new revision into the Keychain item.
