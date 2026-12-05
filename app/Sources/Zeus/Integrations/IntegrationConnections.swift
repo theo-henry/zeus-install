@@ -127,6 +127,8 @@ final class ConnectionRuntimes {
     }
 
     private let lock = NSLock()
+    /// The rotated refresh token of a refresh and the removal of a sign-out or a reset change the Keychain item one at a time.
+    private let secretLock = NSLock()
     private var runtimes: [String: Runtime] = [:]
     private var endpoints: [String: OAuthEndpoints] = [:]
     let http: IntegrationHTTPClient
@@ -154,6 +156,17 @@ final class ConnectionRuntimes {
         lock.lock()
         runtimes[id] = nil
         lock.unlock()
+    }
+
+    /// Sign-out and reset: forgets the connection and removes its Keychain item. Returns the item that it removed, for the
+    /// revocation. A refresh that ends later can not write the item again (`accessToken`).
+    func remove(_ id: String) -> ConnectionSecret? {
+        secretLock.lock()
+        defer { secretLock.unlock() }
+        forget(id)
+        let secret = try? secrets.readSecret(id)
+        try? secrets.deleteSecret(id)
+        return secret
     }
 
     func forgetAll() {
@@ -259,6 +272,14 @@ final class ConnectionRuntimes {
             var updated = secret
             updated.refreshToken = rotated
             updated.savedAt = IntegrationTime.string()
+            secretLock.lock()
+            defer { secretLock.unlock() }
+            guard (try? secrets.readSecret(connection.id))?.refreshToken == secret.refreshToken else {
+                if let revocation = endpoints.revocation {
+                    IntegrationOAuth.revoke(revocation, client: secret.clientID, refreshToken: rotated, http: http)
+                }
+                throw IntegrationError("needs-sign-in")
+            }
             try secrets.writeSecret(updated, siteName: connection.siteName)
         }
         lock.lock()

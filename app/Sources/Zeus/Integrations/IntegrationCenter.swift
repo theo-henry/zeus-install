@@ -11,8 +11,8 @@ final class IntegrationCenter {
 
     /// The chat tabs of the app (main queue).
     var tabs: (() -> [ChatTab])?
-    /// Starts a new session of a mode for "Open in a new tab".
-    var startSession: ((ZeusMode) throws -> ZeusSession)?
+    /// "Open in a new tab": opens a new chat tab next to a tab, with the state that the new tab continues. Returns the new tab.
+    var openTab: ((ChatTab, TabRestore.Tab) throws -> ChatTab?)?
 
     private(set) var broker: IntegrationBroker?
     private let pages = NSHashTable<WKWebView>.weakObjects()
@@ -93,7 +93,7 @@ final class IntegrationCenter {
             Trace.log("integrations: message ignored (no request id)")
             return true
         }
-        pages.add(webView)
+        if tab.mode == .standard { pages.add(webView) }
         Trace.log("integrations: message \(type)")
         if type == "integrations-status" {
             sendStatus(to: webView, requestId: requestId)
@@ -436,15 +436,20 @@ final class IntegrationCenter {
     // MARK: Open in a new tab
 
     private func reopen(tab: ChatTab, page: WKWebView, requestId: String) {
-        tab.checkTasks { [weak self, weak tab] check in
+        tab.continuation { [weak self, weak tab] state in
             guard let self, let tab else { return }
-            guard check.tasks.isEmpty else {
+            guard let state else {
                 self.result(page, requestId, .failure(IntegrationError("tab-busy")))
                 return
             }
-            self.result(page, requestId, .success((nil, nil)))
-            Trace.log("integrations: reopen tab \(tab.session.pid)")
-            tab.reopenSession { [weak self] mode in try self?.startSession?(mode) }
+            do {
+                guard let opened = try self.openTab?(tab, state) else { return }
+                Trace.log("integrations: tab \(tab.session.pid) continues in a new tab \(opened.session.pid)")
+                self.result(page, requestId, .success((nil, nil)))
+            } catch {
+                Trace.log("integrations: new tab not opened: \(error.localizedDescription)")
+                self.result(page, requestId, .failure(IntegrationError("try-again")))
+            }
         }
     }
 

@@ -139,7 +139,8 @@ for line in open(sys.argv[1]):
     'wait_count "integrations: message ignored" $((ignored + 3)) 10 && int_registry "not r[\"connections\"][0][\"paused\"]"'
   stop_app
 
-  # "Open in a new tab": a tab without the adapter (its file is missing) opens again with its draft; a busy tab refuses.
+  # "Open in a new tab": a tab without the adapter (its file is missing) continues in a new tab with its draft; the tab
+  # stays as it was. A busy tab, and a tab whose launcher does not answer, refuse.
   int_launch integrations-reopen ZEUS_STUB_ADAPTER_STATE=missing-file ZEUS_STUB_ADAPTER_DETAIL="The adapter file is missing."
   need "the app opens a tab" 'wait_for "session [0-9]* started (standard)" 30'
   tab="$(grep -o "session [0-9]* started" "$TRACE" | tail -1 | awk '{print $2}')"
@@ -150,19 +151,25 @@ for line in open(sys.argv[1]):
   shot integrations-3-missing-file
   touch "$STATE/busy-$tab"
   int_post '{"type":"integration-reopen-tab","requestId":"o-1"}'
-  check "a busy tab is not opened again (tab-busy)" 'int_event "$tab" "e.get(\"requestId\")==\"o-1\" and e[\"error\"][\"code\"]==\"tab-busy\""'
+  check "a busy tab does not continue in a new tab (tab-busy)" 'int_event "$tab" "e.get(\"requestId\")==\"o-1\" and e[\"error\"][\"code\"]==\"tab-busy\""'
   rm -f "$STATE/busy-$tab"
+  touch "$STATE/silent-$tab"
+  int_post '{"type":"integration-reopen-tab","requestId":"o-3"}'
+  check "a tab whose launcher does not answer does not continue in a new tab (tab-busy)" \
+    'int_event "$tab" "e.get(\"requestId\")==\"o-3\" and e[\"error\"][\"code\"]==\"tab-busy\""'
+  rm -f "$STATE/silent-$tab"
+  check "no new tab opened for a refusal" '! grep -q "integrations: tab $tab continues in a new tab" "$TRACE"'
   act test-draft
   need "the message box has a draft" 'wait_for_file "$STATE/draft-$tab" 10'
   int_post '{"type":"integration-reopen-tab","requestId":"o-2"}'
   check "Open in a new tab answers ok" 'int_event "$tab" "e.get(\"requestId\")==\"o-2\" and e[\"ok\"]"'
-  check "the tab gets a new zeus session that resumes the same Claude Code session" \
-    'wait_for "tab reopen: $tab -> [0-9]* resume=true" 20'
+  check "a new tab opens with a new zeus session" 'wait_for "integrations: tab $tab continues in a new tab [0-9]*" 20'
   local reopened
-  reopened="$(grep -o "tab reopen: $tab -> [0-9]*" "$TRACE" | tail -1 | awk '{print $5}')"
-  check "the new launcher resumed the session of the tab" \
-    'wait_for_file "$STATE/session-$reopened" 20 && [ "$(cat "$STATE/session-$reopened")" = "$(cat "$STATE/session-$tab")" ] && grep -q "^$reopened restart resume" "$STATE/launcher.log"'
-  check "the draft of the message box comes back" 'wait_for_file "$STATE/draft-$reopened" 20 && grep -q "Test chat turn" "$STATE/draft-$reopened"'
-  check "the old session ended" 'grep -q "^$tab stop" "$STATE/launcher.log"'
+  reopened="$(grep -o "integrations: tab $tab continues in a new tab [0-9]*" "$TRACE" | tail -1 | awk '{print $NF}')"
+  check "the new launcher resumed the Claude Code session of the tab" \
+    'wait_for "restore: $reopened resume=[^ ]* ok" 20 && grep -q "^$reopened restart resume" "$STATE/launcher.log" && [ "$(cat "$STATE/session-$reopened")" = "$(cat "$STATE/session-$tab")" ]'
+  check "the draft of the message box comes back in the new tab" 'wait_for_file "$STATE/draft-$reopened" 20 && grep -q "Test chat turn" "$STATE/draft-$reopened"'
+  shot integrations-4-new-tab
+  check "the old tab stays as it was" '! grep -q "^$tab stop" "$STATE/launcher.log" && kill -0 "$tab" 2>/dev/null'
   stop_app
 }

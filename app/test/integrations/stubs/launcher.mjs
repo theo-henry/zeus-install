@@ -164,6 +164,8 @@ const stateDir = process.env.ZEUS_EDITOR_STATE_DIR || path.join(os.homedir(), '.
 const launchRecord = path.join(stateDir, 'chat', 'launches', `${process.pid}.json`);
 const controlPath = path.join(os.tmpdir(), `zeus-int-stub-${process.pid}.sock`);
 const busyFile = path.join(state, `busy-${process.pid}`);
+// With this file, the launcher does not answer `state`, as a launcher that is slow during a long turn.
+const silentFile = path.join(state, `silent-${process.pid}`);
 const launcherState = () => ({running: Boolean(claude), starting: false, restarting: false, sessionId, pid: claude?.pid ?? null,
   status: fs.existsSync(busyFile) ? 'busy' : 'idle', input: {present: true, empty: terminalDraft === '', draft: terminalDraft},
   dialog: null, spinner: null, mode: null, pending: [], exit: null});
@@ -183,7 +185,7 @@ const control = net.createServer((socket) => {
         if (message.op === 'hello' && message.token === 'stub') { authed = true; reply({ok: true, result: launcherState()}); } else { reply({ok: false}); socket.destroy(); }
         continue;
       }
-      if (message.op === 'state') reply({ok: true, result: launcherState()});
+      if (message.op === 'state') { if (!fs.existsSync(silentFile)) reply({ok: true, result: launcherState()}); }
       else if (message.op === 'restart') {
         log('restart', typeof message.resume === 'string' ? 'resume' : 'new');
         if (typeof message.resume === 'string') sessionId = message.resume;

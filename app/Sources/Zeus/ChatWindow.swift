@@ -170,9 +170,7 @@ final class ChatTab: NSObject {
     /// Switches the tab to the mode of `newSession` in a new chat (zeus `eu-mode.md`; the consultant's answer Q5: a new
     /// chat first). The old session ends; its chat stays in the history of its mode. The tab keeps its name, its place,
     /// and its terminal panel; the chat page is made again, because the web data of a page is fixed when it is made.
-    /// `restore`: the tab as it was, for "Open in a new tab" of Settings > Integrations (`reopenSession`): the Claude Code
-    /// session resumes and the unsent text goes back, as after an update.
-    func switchSession(to newSession: ZeusSession, restore newRestore: TabRestore.Tab? = nil) {
+    func switchSession(to newSession: ZeusSession) {
         let old = session
         // A new epoch: the callbacks of the old session and its page can not act on the tab. A close that checks or asks
         // about the old chat ends: the tab stays open with the new chat.
@@ -203,7 +201,7 @@ final class ChatTab: NSObject {
             loader.view.removeFromSuperview()
             self.loader = nil
         }
-        restore = newRestore
+        restore = nil
         cost = nil
 
         session = newSession
@@ -407,6 +405,11 @@ final class ChatTab: NSObject {
     /// The tab as it is now, for the new copy of the app: the Claude Code session and the terminal's unsent text
     /// from the launcher, the unsent text of the message box from the page.
     func snapshot(completion: @escaping (TabRestore.Tab) -> Void) {
+        capture { tab, _ in completion(tab) }
+    }
+
+    /// The snapshot of the tab, and the launcher state that it came from (nil when the launcher did not answer).
+    private func capture(completion: @escaping (TabRestore.Tab, [String: Any]?) -> Void) {
         var tab = TabRestore.Tab(mode: session.mode, sessionID: nil, project: tabName.project, customName: tabName.custom, draft: nil,
                                  terminalDraft: nil, terminalVisible: !terminal.webView.isHidden,
                                  selected: host?.selectedTab === self)
@@ -445,7 +448,7 @@ final class ChatTab: NSObject {
             }
             if hasPage { tab.draft = pageDraft.flatMap { $0.isEmpty ? nil : $0 } }
             Trace.log("snapshot: \(self?.session.pid ?? 0) session=\(tab.sessionID ?? "-") project=\(tab.project ?? "-") draft=\(tab.draft?.count ?? 0) terminal-draft=\(tab.terminalDraft?.count ?? 0)")
-            completion(tab)
+            completion(tab, launcherState)
         }
     }
 
@@ -477,19 +480,22 @@ final class ChatTab: NSObject {
         }
     }
 
-    /// "Open in a new tab" of Settings > Integrations: for this one tab, what the app does for each tab after an update
-    /// (`TabRestore`). The tab's session ends, a new `zeus` session of the same mode starts in the same tab, the same Claude
-    /// Code session resumes, and the unsent text goes back. The caller checked that the tab runs no task.
-    func reopenSession(start: @escaping (ZeusMode) throws -> ZeusSession?) {
-        snapshot { [weak self] state in
-            guard let self, self.lifecycle.activity != .noSession else { return }
-            do {
-                guard let session = try start(self.mode) else { return }
-                Trace.log("tab reopen: \(self.session.pid) -> \(session.pid) resume=\(state.sessionID != nil)")
-                self.switchSession(to: session, restore: state)
-            } catch {
-                Trace.log("tab reopen failed: \(error.localizedDescription)")
+    /// "Open in a new tab" of Settings > Integrations: the tab as it is now, for a new tab that continues the same Claude
+    /// Code session with the unsent text of the message box (`TabRestore`). This tab stays as it is. Calls back on the main
+    /// queue with nil when Zeus starts or works in the tab, or when its launcher does not answer or has no Claude Code session.
+    func continuation(completion: @escaping (TabRestore.Tab?) -> Void) {
+        guard lifecycle.activity == .chat else {
+            DispatchQueue.main.async { completion(nil) }
+            return
+        }
+        capture { [weak self] tab, state in
+            guard let self, self.lifecycle.activity == .chat, let state, TabWork.tasks(launcherState: state).isEmpty,
+                  state["restarting"] as? Bool != true, let id = state["sessionId"] as? String, !id.isEmpty else {
+                completion(nil)
+                return
             }
+            completion(TabRestore.Tab(mode: tab.mode, sessionID: id, project: tab.project, draft: tab.draft,
+                                      terminalVisible: false, selected: true))
         }
     }
 
