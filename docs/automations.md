@@ -79,6 +79,7 @@ All JSON files are written atomically (write to a temporary file in the same fol
   Inside the running app, the tick also runs every 60 seconds, at app start, and on `NSWorkspace.didWakeNotification`.
 - One tick at a time on the Mac: an exclusive `flock` on `<support>/automations.lock`.
   A tick that cannot take the lock exits 0 at once.
+- Before any automation is saved (no `automations.json`, no `automation-state.json`, no LaunchAgent), a tick does nothing and makes no file, so the app leaves `<support>` as it is.
 - The LaunchAgent tick does nothing while the Zeus app runs (the app ticks itself and sends the page events).
 - No run starts while an app update installs, or without a network: before each run the tick waits up to 60 seconds for a network path; without one, the runs left are due again at the next tick and nothing is recorded.
 - One run at a time: a tick runs due rules one after the other.

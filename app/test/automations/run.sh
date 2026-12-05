@@ -98,6 +98,13 @@ newest() { ls "$SUPPORT/automation-runs/a-0123abcd" | grep '^r-' | sort | tail -
 field() { python3 -c 'import json,sys; v=json.load(open(sys.argv[1]))[sys.argv[2]]; print("null" if v is None else v)' "$SUPPORT/automation-runs/a-0123abcd/$1/run.json" "$2"; }
 calls() { wc -l <"$CALLS" | tr -d ' '; }
 
+# No automation was ever saved: a tick makes no file (an app update must keep the Zeus folder unchanged).
+echo "user state" >"$SUPPORT/user-state"
+tick 2026-12-04T06:00:00+01:00
+check "without automations a tick makes no file and no LaunchAgent" \
+  '[ "$(ls -A "$SUPPORT")" = user-state ] && [ ! -e "$HOME_DIR/Library/LaunchAgents" ] && ! grep -q launchctl "$TRACE"'
+rm "$SUPPORT/user-state"
+
 write_rules true 1
 echo ok >"$WORK/fake-mode"
 # Friday 2026-12-04 07:00 Madrid: a new rule runs at its next planned time, not now.
