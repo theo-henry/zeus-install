@@ -170,7 +170,9 @@ final class ChatTab: NSObject {
     /// Switches the tab to the mode of `newSession` in a new chat (zeus `eu-mode.md`; the consultant's answer Q5: a new
     /// chat first). The old session ends; its chat stays in the history of its mode. The tab keeps its name, its place,
     /// and its terminal panel; the chat page is made again, because the web data of a page is fixed when it is made.
-    func switchSession(to newSession: ZeusSession) {
+    /// `restore`: the tab as it was, for "Open in a new tab" of Settings > Integrations (`reopenSession`): the Claude Code
+    /// session resumes and the unsent text goes back, as after an update.
+    func switchSession(to newSession: ZeusSession, restore newRestore: TabRestore.Tab? = nil) {
         let old = session
         // A new epoch: the callbacks of the old session and its page can not act on the tab. A close that checks or asks
         // about the old chat ends: the tab stays open with the new chat.
@@ -201,7 +203,7 @@ final class ChatTab: NSObject {
             loader.view.removeFromSuperview()
             self.loader = nil
         }
-        restore = nil
+        restore = newRestore
         cost = nil
 
         session = newSession
@@ -471,6 +473,22 @@ final class ChatTab: NSObject {
                         || !((state["pending"] as? [Any])?.isEmpty ?? true)
                 }
                 DispatchQueue.main.async { completion(busy) }
+            }
+        }
+    }
+
+    /// "Open in a new tab" of Settings > Integrations: for this one tab, what the app does for each tab after an update
+    /// (`TabRestore`). The tab's session ends, a new `zeus` session of the same mode starts in the same tab, the same Claude
+    /// Code session resumes, and the unsent text goes back. The caller checked that the tab runs no task.
+    func reopenSession(start: @escaping (ZeusMode) throws -> ZeusSession?) {
+        snapshot { [weak self] state in
+            guard let self, self.lifecycle.activity != .noSession else { return }
+            do {
+                guard let session = try start(self.mode) else { return }
+                Trace.log("tab reopen: \(self.session.pid) -> \(session.pid) resume=\(state.sessionID != nil)")
+                self.switchSession(to: session, restore: state)
+            } catch {
+                Trace.log("tab reopen failed: \(error.localizedDescription)")
             }
         }
     }
