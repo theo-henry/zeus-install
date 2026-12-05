@@ -739,8 +739,11 @@ check "no background shell or Claude Code is left" 'wait_gone "$shell_pid $(sim_
 echo
 echo "Scenario 2: a cancelled logout, then a quit and a logout while one tab has a draft and one tab runs a turn"
 defaults write "$PREFS_DOMAIN" setupDone -bool true
-launch_app logout
+# The banner permission of Zeus 0.1.17 and earlier: banners only, so macOS shows no sound setting for Zeus.
+launch_app logout ZEUS_APP_TEST_BANNER_PERMISSION=granted ZEUS_APP_TEST_MAC_SOUND=not-supported
 check "the app opens a chat at once after the setup" 'wait_for "page loaded: http://127.0.0.1" 30'
+check "with a banner permission that has no sound setting, the app asks macOS again with the sound" \
+  '[ "$(trace_count "notify: sound permission asked")" = 1 ]'
 act test-draft
 # The turn of the second tab is long, so that it is still busy when the quit checks the tabs (a 3 s turn can end
 # before the close check of a slow run reaches it).

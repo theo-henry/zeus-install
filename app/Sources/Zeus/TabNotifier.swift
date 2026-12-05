@@ -59,6 +59,8 @@ final class TabNotifier: NSObject, UNUserNotificationCenterDelegate {
     private var playing: NSSound?
     private var lastSound: Date?
     private var waitingForPermission: [(Bool) -> Void]?
+    /// The app asks again for the sound permission at most once per start.
+    private var askedForSound = false
 
     /// Debug builds: with ZEUS_APP_TEST_NOTIFY=trace, the app writes the sounds and the banners to the trace and does not
     /// play or show them; ZEUS_APP_TEST_BANNER_PERMISSION gives the banner permission ("granted", "denied", or
@@ -96,8 +98,16 @@ final class TabNotifier: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
+    /// What the app asks macOS for: banners, and the sound, so that System Settings > Notifications > Zeus has
+    /// "Play sound for notification". Zeus shows no badge.
+    static let authorizationOptions: UNAuthorizationOptions = [.alert, .sound]
+
     /// The person can change the permission in System Settings: the app reads it again when it comes to the front.
     private func refreshPermission() {
+        if simulated {
+            if permission == .granted { addSound(DebugEnvironment.value("ZEUS_APP_TEST_MAC_SOUND") ?? "on") }
+            return
+        }
         guard let center else { return }
         center.getNotificationSettings { [weak self] settings in
             let permission: BannerPermission
@@ -106,7 +116,25 @@ final class TabNotifier: NSObject, UNUserNotificationCenterDelegate {
             case .notDetermined: permission = .notDetermined
             default: permission = .granted
             }
-            DispatchQueue.main.async { self?.setPermission(permission) }
+            let sound = settings.soundSetting == .notSupported ? "not-supported" : settings.soundSetting == .enabled ? "on" : "off"
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.setPermission(permission)
+                if permission == .granted { self.addSound(sound) }
+            }
+        }
+    }
+
+    /// Zeus 0.1.17 and earlier asked for banners only, so System Settings shows no sound setting for a person who allowed
+    /// them then. The app asks again with the sound: macOS shows no question for a permission that the person already
+    /// gave, and adds "Play sound for notification" (off). `sound` is that setting: "on", "off", or "not-supported".
+    private func addSound(_ sound: String) {
+        guard sound == "not-supported", !askedForSound else { return }
+        askedForSound = true
+        Trace.log("notify: sound permission asked")
+        if simulated { return }
+        center?.requestAuthorization(options: Self.authorizationOptions) { _, error in
+            if let error { Trace.log("notify: sound permission failed: \(error.localizedDescription)") }
         }
     }
 
@@ -133,7 +161,7 @@ final class TabNotifier: NSObject, UNUserNotificationCenterDelegate {
         }
         waitingForPermission = done.map { [$0] } ?? []
         Trace.log("notify: banner permission asked")
-        center.requestAuthorization(options: [.alert]) { [weak self] granted, _ in
+        center.requestAuthorization(options: Self.authorizationOptions) { [weak self] granted, _ in
             DispatchQueue.main.async {
                 guard let self else { return }
                 let waiting = self.waitingForPermission ?? []
@@ -170,7 +198,9 @@ final class TabNotifier: NSObject, UNUserNotificationCenterDelegate {
         guard let player = NSSound(contentsOf: sound.url, byReference: true) else { return }
         player.volume = Float(volume) / 100
         playing = player
-        Trace.log("notify: sound \(sound.id) volume=\(volume) played=\(player.play())")
+        // Not in the message of Trace.log: Trace.log makes its message only when there is a trace file (debug builds).
+        let played = player.play()
+        Trace.log("notify: sound \(sound.id) volume=\(volume) played=\(played)")
     }
 
     /// One banner per tab: a new banner of a tab replaces its earlier banner.
@@ -187,7 +217,8 @@ final class TabNotifier: NSObject, UNUserNotificationCenterDelegate {
             content.title = tabName
             content.body = alert.body
             content.userInfo = ["tab": tabID]
-            // The app plays its own sound at the volume of the settings.
+            // The app plays its own sound at the volume of the settings, also without banners: the banner has none, so
+            // that one alert never plays two sounds.
             content.sound = nil
             let request = UNNotificationRequest(identifier: Self.bannerID(tabID), content: content, trigger: nil)
             self.center?.add(request) { error in
