@@ -15,7 +15,7 @@
 #   wait       The CI run of HEAD is not complete. Its release job releases when the tests pass.
 #   release    The tests of HEAD passed, but the app is not released. The workflow then runs the release job.
 #   rerun      GitHub found no runner for the tests of HEAD (the job is cancelled and has no runner). The script starts
-#              the failed and cancelled jobs of the run again, until the run has ZEUS_RECONCILE_MAX_ATTEMPTS attempts.
+#              the failed and cancelled jobs of the run again, until the run has MAX_ATTEMPTS (3) attempts.
 #   dispatch   HEAD has no CI run on main (GitHub lost it). The script starts CI on main by hand.
 #   blocked    The tests of HEAD failed, or GitHub found no runner in all attempts. A real test failure is never
 #              started again by this script: a person must fix it or start CI by hand.
@@ -23,14 +23,12 @@
 #
 # report gets the result from the environment: ACTION, REASON, SHA, RUN_URL, SINCE, BEHIND_MINUTES (the outputs of
 # decide), and RELEASED (true when the release job made a release). When the app is released, it closes the open
-# alert issue. When main has had unreleased app changes for more than ZEUS_RECONCILE_ALERT_MINUTES, it opens the alert
+# alert issue. When main has had unreleased app changes for more than ALERT_MINUTES (120), it opens the alert
 # issue, or updates it when it is open, and fails.
 #
 # Environment:
 #   GITHUB_REPOSITORY                this repo (default theo-henry/zeus-install).
 #   GH_TOKEN                         a token of this repo: actions write for decide, issues write for report.
-#   ZEUS_RECONCILE_MAX_ATTEMPTS      the most attempts of one CI run that decide starts (default 3).
-#   ZEUS_RECONCILE_ALERT_MINUTES     the time after which report alerts (default 120).
 #   ZEUS_RECONCILE_NOW               the current Unix time (for tests).
 #   ZEUS_RECONCILE_RUN_URL           the URL of this workflow run, for the issue text (the workflow sets it).
 set -euo pipefail
@@ -38,8 +36,8 @@ set -euo pipefail
 # The fields of one line are separated by "|", not by a tab: read joins tabs, so an empty field would be lost.
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO="${GITHUB_REPOSITORY:-theo-henry/zeus-install}"
-MAX_ATTEMPTS="${ZEUS_RECONCILE_MAX_ATTEMPTS:-3}"
-ALERT_MINUTES="${ZEUS_RECONCILE_ALERT_MINUTES:-120}"
+MAX_ATTEMPTS=3
+ALERT_MINUTES=120
 NOW="${ZEUS_RECONCILE_NOW:-$(date +%s)}"
 # The alert issue has this line in its text, so that report finds it again.
 ISSUE_MARK="<!-- zeus-release-reconcile -->"
