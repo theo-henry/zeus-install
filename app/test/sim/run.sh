@@ -936,14 +936,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-with open(os.path.join(root, "port"), "w") as f:
+# The port file shows complete or not at all: write it beside, then rename.
+with open(os.path.join(root, "port.tmp"), "w") as f:
     f.write(str(server.server_address[1]))
+os.replace(os.path.join(root, "port.tmp"), os.path.join(root, "port"))
 server.serve_forever()
 PY
 python3 "$WORK/model-server.py" "$MODELS_SRV" &
 MODEL_SERVER_PID=$!
-waited=0
-until [ -s "$MODELS_SRV/port" ] || [ "$waited" -ge 50 ]; do sleep 0.1; waited=$((waited + 1)); done
+# A busy Mac can take many seconds to start Python: wait while the server runs, until it writes its port.
+until [ -s "$MODELS_SRV/port" ] || ! kill -0 "$MODEL_SERVER_PID" 2>/dev/null; do sleep 0.1; done
+if [ ! -s "$MODELS_SRV/port" ]; then
+  echo "the model server stopped before it wrote its port" >&2
+  exit 1
+fi
 MODEL_URL="http://127.0.0.1:$(cat "$MODELS_SRV/port")"
 # make_model <file> <first line>: a simulated model of 3 MiB.
 make_model() {
