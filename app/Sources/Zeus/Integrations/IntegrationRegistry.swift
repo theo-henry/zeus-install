@@ -177,17 +177,22 @@ struct RegistryKeyItem: Equatable {
         self.revision = revision
     }
 
-    init?(data: Data) {
+    /// An item that does not parse is not a key: the registry is then damaged, and only a reset writes a new item.
+    struct Unreadable: Error {}
+
+    /// The item of the stored data. Throws `Unreadable` for data that does not parse.
+    init(stored data: Data) throws {
         guard let object = IntegrationJSON.object(data), IntegrationJSON.int(object["version"]) == 1,
               let text = object["key"] as? String, let key = Data(base64Encoded: text), key.count == 32,
-              let revision = IntegrationJSON.int(object["revision"]) else { return nil }
+              let revision = IntegrationJSON.int(object["revision"]), revision >= 0, revision < Int.max else { throw Unreadable() }
         self.init(key: key, revision: revision)
     }
 }
 
 /// Where the registry key lives: the Keychain in the app, memory in the unit test.
 protocol RegistryKeyStore: AnyObject {
-    /// The item, nil when there is none. Throws `keychain-unavailable` when the Keychain is locked or macOS did not give it.
+    /// The item, nil when there is none. Throws `keychain-unavailable` when the Keychain is locked or macOS did not give it,
+    /// and `RegistryKeyItem.Unreadable` for an item that does not parse.
     func readRegistryKey() throws -> RegistryKeyItem?
     func writeRegistryKey(_ item: RegistryKeyItem) throws
     func deleteRegistryKey() throws
@@ -215,7 +220,9 @@ final class IntegrationRegistryStore {
     func read() -> (State, RegistryBody?) {
         let file = IntegrationFiles.read(path)
         let item: RegistryKeyItem?
-        do { item = try keys.readRegistryKey() } catch { return (.keychainUnavailable, nil) }
+        do { item = try keys.readRegistryKey() } catch is RegistryKeyItem.Unreadable { return (.damaged, nil) } catch {
+            return (.keychainUnavailable, nil)
+        }
         let data: Data
         switch file {
         case .unreadable: return (.unreadable, nil)

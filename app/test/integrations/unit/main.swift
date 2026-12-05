@@ -99,6 +99,27 @@ do {
     check("a file without a MAC is damaged", store3.read().0 == .damaged)
     try store3.reset()
     check("a reset gives an empty registry", store3.read().0 == .ok && keys3.registryKey == nil)
+
+    // A key item that this build can not read (a newer format, or a revision at the end of the range), without a file.
+    final class StoredKeys: RegistryKeyStore {
+        var data: Data?
+        func readRegistryKey() throws -> RegistryKeyItem? { try data.map { try RegistryKeyItem(stored: $0) } }
+        func writeRegistryKey(_ item: RegistryKeyItem) throws { data = item.data }
+        func deleteRegistryKey() throws { data = nil }
+    }
+    let key = Data(repeating: 7, count: 32).base64EncodedString()
+    for (name, item) in [("a newer key item", #"{"version": 2, "key": "\#(key)", "revision": 3}"#),
+                         ("a key item at the largest revision", #"{"version": 1, "key": "\#(key)", "revision": \#(Int.max)}"#)] {
+        let stored = StoredKeys()
+        stored.data = Data(item.utf8)
+        let store5 = IntegrationRegistryStore(path: work + "/registry5.json", keys: stored)
+        check("\(name) without a file is damaged", store5.read().0 == .damaged)
+        check("\(name): a write does not crash and changes nothing", (try? store5.write(RegistryBody.empty)) == nil
+              && !FileManager.default.fileExists(atPath: work + "/registry5.json") && stored.data == Data(item.utf8))
+        try stored.deleteRegistryKey()
+        check("\(name): after a reset, the registry works again", store5.read().0 == .ok && (try? store5.write(RegistryBody.empty))?.revision == 1)
+        unlink(work + "/registry5.json")
+    }
 } catch {
     print("  FAIL registry: \(error)")
     failures += 1
