@@ -186,7 +186,11 @@ const control = net.createServer((socket) => {
         continue;
       }
       if (message.op === 'state') { if (!fs.existsSync(silentFile)) reply({ok: true, result: launcherState()}); }
-      else if (message.op === 'restart') {
+      else if (message.op === 'restart' && typeof message.resume === 'string' && fs.existsSync(path.join(state, 'resume-fails'))) {
+        // With this file, a resume fails, as for a session that Claude Code can not open.
+        log('restart', 'resume-failed');
+        reply({ok: false, error: 'resume failed'});
+      } else if (message.op === 'restart') {
         log('restart', typeof message.resume === 'string' ? 'resume' : 'new');
         if (typeof message.resume === 'string') sessionId = message.resume;
         terminalDraft = '';

@@ -40,6 +40,16 @@ int_post() { act "test-post:$1"; }
 # int_ignored_count: how many integration messages the app ignored.
 int_ignored_count() { grep -c "integrations: message ignored" "$TRACE" || true; }
 
+# wait_for_stop <launcher pid>: the launcher stopped, and its Claude Code process ended.
+wait_for_stop() {
+  local waited=0
+  until grep -q "^$1 stop" "$STATE/launcher.log" && ! kill -0 "$(cat "$STATE/claude-$1")" 2>/dev/null; do
+    sleep 0.5
+    waited=$((waited + 1))
+    [ "$waited" -lt 40 ] || return 1
+  done
+}
+
 # int_launch <name> [env...]: the app with the integrations test setup.
 int_launch() {
   local name="$1"
@@ -139,8 +149,9 @@ for line in open(sys.argv[1]):
     'wait_count "integrations: message ignored" $((ignored + 3)) 10 && int_registry "not r[\"connections\"][0][\"paused\"]"'
   stop_app
 
-  # "Open in a new tab": a tab without the adapter (its file is missing) continues in a new tab with its draft; the tab
-  # stays as it was. A busy tab, and a tab whose launcher does not answer, refuse.
+  # "Open in a new tab": a tab without the adapter (its file is missing) continues in a new tab with its draft, and then the
+  # old tab closes, so that one Claude Code process owns the session. A busy tab, and a tab whose launcher does not answer,
+  # refuse. A new tab that can not resume the session closes, and the old tab stays as it was.
   int_launch integrations-reopen ZEUS_STUB_ADAPTER_STATE=missing-file ZEUS_STUB_ADAPTER_DETAIL="The adapter file is missing."
   need "the app opens a tab" 'wait_for "session [0-9]* started (standard)" 30'
   tab="$(grep -o "session [0-9]* started" "$TRACE" | tail -1 | awk '{print $2}')"
@@ -158,18 +169,31 @@ for line in open(sys.argv[1]):
   check "a tab whose launcher does not answer does not continue in a new tab (tab-busy)" \
     'int_event "$tab" "e.get(\"requestId\")==\"o-3\" and e[\"error\"][\"code\"]==\"tab-busy\""'
   rm -f "$STATE/silent-$tab"
-  check "no new tab opened for a refusal" '! grep -q "integrations: tab $tab continues in a new tab" "$TRACE"'
+  check "no new tab opened for a refusal" '[ "$(grep -c "session [0-9]* started" "$TRACE")" -eq 1 ]'
+  touch "$STATE/resume-fails"
+  int_post '{"type":"integration-reopen-tab","requestId":"o-4"}'
+  check "a new tab that can not resume the session answers an error" \
+    'int_event "$tab" "e.get(\"requestId\")==\"o-4\" and e[\"error\"][\"code\"]==\"try-again\"" && wait_for "integrations: new tab [0-9]* did not continue tab $tab" 30'
+  local failed
+  failed="$(grep -o "integrations: new tab [0-9]* did not continue tab $tab" "$TRACE" | tail -1 | awk '{print $4}')"
+  rm -f "$STATE/resume-fails"
+  check "the new tab that did not resume closes" 'wait_for "tab phase: $failed .* -> closed" 10 && grep -q "^$failed restart resume-failed" "$STATE/launcher.log"'
+  check "after a failed resume, the old tab and its Claude Code stay" \
+    '! grep -q "^$tab stop" "$STATE/launcher.log" && kill -0 "$tab" 2>/dev/null && kill -0 "$(cat "$STATE/claude-$tab")" 2>/dev/null && ! grep -q "tab phase: $tab .* -> closed" "$TRACE"'
   act test-draft
   need "the message box has a draft" 'wait_for_file "$STATE/draft-$tab" 10'
   int_post '{"type":"integration-reopen-tab","requestId":"o-2"}'
-  check "Open in a new tab answers ok" 'int_event "$tab" "e.get(\"requestId\")==\"o-2\" and e[\"ok\"]"'
-  check "a new tab opens with a new zeus session" 'wait_for "integrations: tab $tab continues in a new tab [0-9]*" 20'
+  # The old page closes right after the answer, so the trace shows it.
+  check "Open in a new tab answers ok" 'wait_for "integrations: result ok" 30'
+  check "a new tab opens with a new zeus session" 'wait_for "integrations: tab $tab continues in the new tab [0-9]*" 20'
   local reopened
-  reopened="$(grep -o "integrations: tab $tab continues in a new tab [0-9]*" "$TRACE" | tail -1 | awk '{print $NF}')"
+  reopened="$(grep -o "integrations: tab $tab continues in the new tab [0-9]*" "$TRACE" | tail -1 | awk '{print $NF}')"
   check "the new launcher resumed the Claude Code session of the tab" \
     'wait_for "restore: $reopened resume=[^ ]* ok" 20 && grep -q "^$reopened restart resume" "$STATE/launcher.log" && [ "$(cat "$STATE/session-$reopened")" = "$(cat "$STATE/session-$tab")" ]'
   check "the draft of the message box comes back in the new tab" 'wait_for_file "$STATE/draft-$reopened" 20 && grep -q "Test chat turn" "$STATE/draft-$reopened"'
   shot integrations-4-new-tab
-  check "the old tab stays as it was" '! grep -q "^$tab stop" "$STATE/launcher.log" && kill -0 "$tab" 2>/dev/null'
+  check "the old tab closes and its session ends" 'wait_for "tab phase: $tab .* -> closed" 10 && wait_for_stop "$tab"'
+  check "one Claude Code process owns the session: the new tab's" \
+    '! kill -0 "$(cat "$STATE/claude-$tab")" 2>/dev/null && kill -0 "$(cat "$STATE/claude-$reopened")" 2>/dev/null'
   stop_app
 }

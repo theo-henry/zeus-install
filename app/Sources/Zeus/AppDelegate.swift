@@ -572,7 +572,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             guard let self else { return }
             Trace.log("update: ending \(restore.tabCount) tabs for \(version)")
             SpeechService.shared.cancelAll(reason: "app updates")
-            for tab in self.chatTabs { tab.closeForUpdate() }
+            for tab in self.chatTabs { tab.closeWithoutCheck() }
             SessionManager.shared.waitUntilEnded(timeout: 12) {
                 UpdateWindow.shared.setStatus("Starting Zeus \(version)…")
                 completion(restore)
