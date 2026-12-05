@@ -72,6 +72,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         AutomationCenter.shared.openChat = { [weak self] rule, project, draft in
             self?.openAutomationChat(mode: rule.mode == .eu ? .eu : .standard, project: project, draft: draft)
         }
+        // The integrations broker starts before the first tab, so that each Standard session gets its socket.
+        IntegrationCenter.shared.tabs = { [weak self] in self?.chatTabs ?? [] }
+        IntegrationCenter.shared.startSession = { mode in
+            let session = try SessionManager.shared.start(mode: mode)
+            Trace.log("session \(session.pid) started (\(session.mode.rawValue))")
+            return session
+        }
+        IntegrationCenter.shared.start()
         listenForTestActions()
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willPowerOffNotification, object: nil,
                                                           queue: .main) { [weak self] _ in
@@ -165,6 +173,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     /// The microphone stops and the dictation model is freed before the app ends.
     func applicationWillTerminate(_ notification: Notification) {
         AutomationCenter.shared.stopForQuit()
+        IntegrationCenter.shared.stop()
         SpeechService.shared.cancelAll(reason: "app quits")
         DictationRuntime.shared.shutdown()
         UpdateLog.shared.flush()
@@ -1192,6 +1201,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 }
             // The number of tabs that an update from the settings waits for.
             case "test-busy-tabs": self.busyTabCount { Trace.log("busy tabs: \($0)") }
+            case _ where action.hasPrefix("test-integration-"):
+                _ = IntegrationCenter.shared.testAction(action, argument, lastTab: self.chatTabs.last)
             case "test-alert":
                 guard let alert = self.openAlert, let index = Int(argument) else { Trace.log("test alert: none"); break }
                 Trace.log("test alert: \(alert.messageText) -> \(index)")
