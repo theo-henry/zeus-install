@@ -151,7 +151,8 @@ for line in open(sys.argv[1]):
 
   # "Open in a new tab": a tab without the adapter (its file is missing) continues in a new tab with its draft, and then the
   # old tab closes, so that one Claude Code process owns the session. A busy tab, and a tab whose launcher does not answer,
-  # refuse. A new tab that can not resume the session closes, and the old tab stays as it was.
+  # refuse. A new tab that can not resume the session, or that starts while the old tab becomes busy, closes, and the old
+  # tab stays as it was.
   int_launch integrations-reopen ZEUS_STUB_ADAPTER_STATE=missing-file ZEUS_STUB_ADAPTER_DETAIL="The adapter file is missing."
   need "the app opens a tab" 'wait_for "session [0-9]* started (standard)" 30'
   tab="$(grep -o "session [0-9]* started" "$TRACE" | tail -1 | awk '{print $2}')"
@@ -180,6 +181,17 @@ for line in open(sys.argv[1]):
   check "the new tab that did not resume closes" 'wait_for "tab phase: $failed .* -> closed" 10 && grep -q "^$failed restart resume-failed" "$STATE/launcher.log"'
   check "after a failed resume, the old tab and its Claude Code stay" \
     '! grep -q "^$tab stop" "$STATE/launcher.log" && kill -0 "$tab" 2>/dev/null && kill -0 "$(cat "$STATE/claude-$tab")" 2>/dev/null && ! grep -q "tab phase: $tab .* -> closed" "$TRACE"'
+  echo 6 >"$STATE/resume-delay"
+  int_post '{"type":"integration-reopen-tab","requestId":"o-5"}'
+  need "a new tab starts and resumes slowly" 'wait_count "session [0-9]* started" 3 30'
+  touch "$STATE/busy-$tab"
+  check "a tab that became busy while the new tab started stays, and the answer is tab-busy" \
+    'int_event "$tab" "e.get(\"requestId\")==\"o-5\" and e[\"error\"][\"code\"]==\"tab-busy\"" && wait_for "integrations: tab $tab changed while the new tab [0-9]* started" 30'
+  local slow
+  slow="$(grep -o "integrations: tab $tab changed while the new tab [0-9]*" "$TRACE" | tail -1 | awk '{print $NF}')"
+  rm -f "$STATE/busy-$tab" "$STATE/resume-delay"
+  check "the new tab closes, and the busy tab and its Claude Code stay" \
+    'wait_for_stop "$slow" && ! grep -q "^$tab stop" "$STATE/launcher.log" && kill -0 "$tab" 2>/dev/null && kill -0 "$(cat "$STATE/claude-$tab")" 2>/dev/null && ! grep -q "tab phase: $tab .* -> closed" "$TRACE"'
   act test-draft
   need "the message box has a draft" 'wait_for_file "$STATE/draft-$tab" 10'
   int_post '{"type":"integration-reopen-tab","requestId":"o-2"}'

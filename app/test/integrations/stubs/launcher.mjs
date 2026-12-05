@@ -191,6 +191,9 @@ const control = net.createServer((socket) => {
         log('restart', 'resume-failed');
         reply({ok: false, error: 'resume failed'});
       } else if (message.op === 'restart') {
+        // With this file, a resume waits its number of seconds first, as a slow Claude Code start.
+        const delay = Number((() => { try { return fs.readFileSync(path.join(state, 'resume-delay'), 'utf8'); } catch { return '0'; } })());
+        if (typeof message.resume === 'string' && delay > 0) await new Promise((resolve) => setTimeout(resolve, delay * 1000));
         log('restart', typeof message.resume === 'string' ? 'resume' : 'new');
         if (typeof message.resume === 'string') sessionId = message.resume;
         terminalDraft = '';

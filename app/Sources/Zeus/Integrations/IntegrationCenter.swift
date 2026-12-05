@@ -435,8 +435,9 @@ final class IntegrationCenter {
 
     // MARK: Open in a new tab
 
-    /// The new tab resumes the Claude Code session of the tab; when its chat page has loaded, the tab closes and its Claude
-    /// Code ends, so that one tab owns the session. A new tab that does not continue closes, and the tab stays as it is.
+    /// The new tab resumes the Claude Code session of the tab; when its chat page has loaded and the tab is still idle with
+    /// the same unsent text, the tab closes and its Claude Code ends, so that one tab owns the session. A new tab that does
+    /// not continue, or a tab that became busy or changed its unsent text meanwhile, closes the new tab, and the tab stays.
     private func reopen(tab: ChatTab, page: WKWebView, requestId: String) {
         tab.continuation { [weak self, weak tab] state in
             guard let self, let tab else { return }
@@ -462,9 +463,26 @@ final class IntegrationCenter {
                     opened?.closeWithoutCheck()
                     return
                 }
-                Trace.log("integrations: tab \(old) continues in the new tab \(new)")
-                self.result(page, requestId, .success((nil, nil)))
-                if let tab, tab.session === oldSession { tab.closeWithoutCheck() }
+                guard let tab, tab.session === oldSession else {
+                    self.result(page, requestId, .success((nil, nil)))
+                    return
+                }
+                tab.continuation { [weak self, weak tab, weak opened] now in
+                    guard let self else { return }
+                    guard let tab, tab.session === oldSession else {
+                        self.result(page, requestId, .success((nil, nil)))
+                        return
+                    }
+                    guard let now, now.draft == state.draft else {
+                        Trace.log("integrations: tab \(old) changed while the new tab \(new) started; the new tab closes")
+                        self.result(page, requestId, .failure(IntegrationError("tab-busy")))
+                        opened?.closeWithoutCheck()
+                        return
+                    }
+                    Trace.log("integrations: tab \(old) continues in the new tab \(new)")
+                    self.result(page, requestId, .success((nil, nil)))
+                    tab.closeWithoutCheck()
+                }
             }
         }
     }
