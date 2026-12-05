@@ -11,6 +11,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         didSet {
             if lifecycle.app != oldValue.app { Trace.log("app phase: \(oldValue.app) -> \(lifecycle.app)") }
             if lifecycle.quit != oldValue.quit { Trace.log("quit phase: \(oldValue.quit) -> \(lifecycle.quit)") }
+            // No automation run starts while an update installs (the same rule as for chat sessions).
+            if lifecycle.app.blocksSessions != oldValue.app.blocksSessions {
+                AutomationCenter.shared.setSessionsBlocked(lifecycle.app.blocksSessions)
+            }
         }
     }
     /// The observer of the window that shows the quit question, which ends the quit when that window closes.
@@ -59,6 +63,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         TabNotifier.shared.chatPages = { [weak self] in self?.chatPages ?? [] }
         TabNotifier.shared.openTab = { [weak self] id in self?.openTab(id: id) }
         TabNotifier.shared.start()
+        // Before a banner click of an automation run that started the app can come in.
+        AutomationCenter.shared.chatPages = { [weak self] in self?.chatPages ?? [] }
+        AutomationCenter.shared.showRun = { [weak self] automation, run, euOnly in
+            self?.showAutomationRun(automation: automation, run: run, euOnly: euOnly)
+        }
+        AutomationCenter.shared.openChat = { [weak self] rule, project, draft in
+            self?.openAutomationChat(mode: rule.mode == .eu ? .eu : .standard, project: project, draft: draft)
+        }
         listenForTestActions()
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willPowerOffNotification, object: nil,
                                                           queue: .main) { [weak self] _ in
@@ -118,6 +130,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             newChat(mode: ZeusMode.lastUsed)
         }
         Front.activate()
+        // Scheduled automations: due and missed runs start now, then every minute and after each wake.
+        AutomationCenter.shared.startInApp()
+        if let pending = pendingAutomationShow {
+            pendingAutomationShow = nil
+            showAutomationRun(automation: pending.automation, run: pending.run, euOnly: pending.euOnly)
+        }
         // The dictation model downloads and loads in the background, after the first window opens, so that Zeus opens
         // as fast as without it. The first setup shows the download at once.
         DispatchQueue.main.asyncAfter(deadline: .now() + (firstSetup ? 0 : 2)) { Self.startDictation() }
@@ -138,6 +156,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     /// The microphone stops and the dictation model is freed before the app ends.
     func applicationWillTerminate(_ notification: Notification) {
+        AutomationCenter.shared.stopForQuit()
         SpeechService.shared.cancelAll(reason: "app quits")
         DictationRuntime.shared.shutdown()
     }
@@ -312,6 +331,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     /// the quit checked stops at once with its tasks and background shells (`ZeusSession.stop`); a quit of macOS that
     /// checked no tab lets zeus end Claude Code, which ends its background shells.
     private func stopAllAndQuit() {
+        // An automation run stops before the EU vault locks; the next tick (the LaunchAgent) runs it again.
+        AutomationCenter.shared.stopForQuit()
         SpeechService.shared.cancelAll(reason: "app quits")
         var claudePIDs: [UUID: pid_t] = [:]
         for tab in chatTabs { if let pid = tab.lastCheck.claudePID { claudePIDs[tab.session.id] = pid } }
@@ -332,14 +353,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     @objc func newStandardChat(_ sender: Any?) { newChat(mode: .standard) }
     @objc func newEUChat(_ sender: Any?) { newChat(mode: .eu) }
 
-    /// A new tab of this mode. An EU tab starts only while the EU vault is open: Touch ID opens it first.
-    func newChat(mode: ZeusMode) {
+    /// A new tab of this mode. An EU tab starts only while the EU vault is open: Touch ID opens it first. `opened` gets
+    /// the new tab; with it, an EU tab that can not start opens no Standard tab in its place.
+    func newChat(mode: ZeusMode, opened: ((ChatTab) -> Void)? = nil) {
         guard !lifecycle.app.blocksSessions, !openingEU else { return }
         if mode == .eu {
+            let standardFallback = opened == nil && chatTabs.isEmpty
             let missing = EUSetup.missing()
-            if !missing.isEmpty { askForEUSetup(missing, standardFallback: chatTabs.isEmpty); return }
+            if !missing.isEmpty { askForEUSetup(missing, standardFallback: standardFallback); return }
             if !EUProfile.sessionsCanStart {
-                openEU(standardFallback: chatTabs.isEmpty) { [weak self] ready in if ready { self?.newChat(mode: .eu) } }
+                openEU(standardFallback: standardFallback) { [weak self] ready in if ready { self?.newChat(mode: .eu, opened: opened) } }
                 return
             }
         }
@@ -347,6 +370,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             let session = try SessionManager.shared.start(mode: mode)
             Trace.log("session \(session.pid) started (\(session.mode.rawValue))")
             show(session)
+            if let opened, let tab = chatTabs.first(where: { $0.session === session }) { opened(tab) }
         } catch {
             Trace.log("session not started: \(error.localizedDescription)")
             let alert = NSAlert()
@@ -408,6 +432,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     /// The chat pages of all tabs, for the update events.
     var chatPages: [WKWebView] { chatTabs.map(\.webView) }
+
+    // MARK: Automations
+
+    /// A banner click of an automation run before Zeus started (the update check at launch): shown after the start.
+    private var pendingAutomationShow: (automation: String, run: String, euOnly: Bool)?
+
+    /// A banner click of an automation run: the front chat tab opens the results page at that run; with no chat tab, a
+    /// new Standard chat does. The run of an isolated EU rule (`euOnly`) goes only to an EU tab: the front one, or a new
+    /// EU chat.
+    private func showAutomationRun(automation: String, run: String, euOnly: Bool) {
+        guard case .running = lifecycle.app, !lifecycle.app.blocksSessions else {
+            pendingAutomationShow = (automation, run, euOnly)
+            return
+        }
+        Trace.log("automations: show run \(run)\(euOnly ? " (EU)" : "")")
+        let front = keyChatTab ?? chatWindows.last?.selectedTab
+        let target = euOnly ? (front?.mode == .eu ? front : chatTabs.last(where: { $0.mode == .eu && $0.host != nil })) : front
+        if let tab = target, let host = tab.host {
+            host.bringToFront(tab)
+            tab.showAutomationRun(automation: automation, run: run)
+            return
+        }
+        newChat(mode: euOnly ? .eu : .standard) { tab in tab.showAutomationRun(automation: automation, run: run) }
+    }
+
+    /// "Continue in a new chat" of a run: a new tab in the rule's mode and project, with the result in its message box.
+    private func openAutomationChat(mode: ZeusMode, project: String, draft: String) {
+        guard !lifecycle.app.blocksSessions, !openingEU else { return }
+        if mode == .eu {
+            let missing = EUSetup.missing()
+            if !missing.isEmpty { askForEUSetup(missing, standardFallback: false); return }
+            if !EUProfile.sessionsCanStart {
+                openEU(standardFallback: false) { [weak self] ready in
+                    if ready { self?.openAutomationChat(mode: mode, project: project, draft: draft) }
+                }
+                return
+            }
+        }
+        do {
+            let session = try SessionManager.shared.start(mode: mode, project: project)
+            Trace.log("automations: chat \(session.pid) started in \(project) (\(mode.rawValue))")
+            let tab = makeTab(session, restore: TabRestore.Tab(mode: mode, project: project, draft: draft, terminalVisible: false, selected: true))
+            let host = keyChatWindow ?? chatWindows.last ?? makeChatWindow()
+            host.add(tab)
+            Front.show(host.window)
+            Front.activate()
+        } catch {
+            Trace.log("automations: chat not started: \(error.localizedDescription)")
+            let alert = NSAlert()
+            alert.messageText = "Zeus cannot start"
+            alert.informativeText = error.localizedDescription
+            alert.addButton(withTitle: "OK")
+            ask(alert) { _ in }
+        }
+    }
 
     /// A banner click: Zeus comes to the front with the tab of the banner, or with its chats when that tab has closed.
     private func openTab(id: String) {
@@ -1029,12 +1108,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             case "test-banner-click":
                 guard let host = self.chatTabs.last?.host, let index = Int(argument), host.tabs.indices.contains(index) else { break }
                 TabNotifier.shared.bannerClicked(tabID: host.tabs[index].id)
+            // A click on the banner of an automation run ("<automation>/<run>").
+            case "test-automation-banner-click":
+                let parts = argument.split(separator: "/").map(String.init)
+                guard parts.count == 2 else { break }
+                AutomationCenter.shared.bannerClicked(automation: parts[0], run: parts[1])
             case "test-selected-tab":
                 guard let host = self.chatTabs.last?.host else { break }
                 Trace.log("selected tab: \(host.selectedTab.flatMap { tab in host.tabs.firstIndex { $0 === tab } } ?? -1)")
             // What the chat page of the last tab has of the notification bridge.
             case "test-notify-page":
-                self.chatTabs.last?.webView.evaluateJavaScript("JSON.stringify({notify: window.zeusApp?.notify ?? null, terminal: window.zeusApp?.terminal ?? null, events: window.notifyEvents ?? null})") { result, error in
+                self.chatTabs.last?.webView.evaluateJavaScript("JSON.stringify({notify: window.zeusApp?.notify ?? null, terminal: window.zeusApp?.terminal ?? null, automations: window.zeusApp?.automations ?? null, events: window.notifyEvents ?? null, automationEvents: window.automationEvents ?? null})") { result, error in
                     Trace.log("notify page: \(result ?? error?.localizedDescription ?? "empty")")
                 }
             case "test-keyboard":

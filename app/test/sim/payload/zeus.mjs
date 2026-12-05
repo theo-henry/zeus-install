@@ -5,6 +5,17 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+// `zeus run` of an automation (docs/automations.md): no terminal. It writes the result of the run and ends.
+if (process.argv[2] === 'run') {
+ const arg = (name) => process.argv[process.argv.indexOf(name) + 1];
+ const folder = path.join(os.homedir(), 'Library', 'Application Support', 'Zeus', 'automation-runs', arg('--automation'), arg('--run'));
+ fs.appendFileSync(`${process.env.ZEUS_SIM_STATE}/automation-runs`, JSON.stringify({args: process.argv.slice(2), cwd: process.cwd()}) + '\n');
+ // The test holds the run while this file exists.
+ while (fs.existsSync(`${process.env.ZEUS_SIM_STATE}/automation-run-hold`)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+ fs.writeFileSync(path.join(folder, 'result.md'), '# Job health\nTwo data jobs failed.\n');
+ fs.writeFileSync(path.join(folder, 'result.json'), JSON.stringify({version: 1, status: 'attention', summary: '2 data jobs failed', sessionId: 's', values: {}}));
+ process.exit(0);
+}
 if (!process.stdin.isTTY || !process.stdout.isTTY) process.exit(2);
 // Like zeus, the terminal is in raw mode: each key comes in at once, and Enter is \r.
 process.stdin.setRawMode(true);
@@ -98,6 +109,9 @@ window.updateEvents=[];
 // Like the Notifications section of the settings: the page keeps the notification events of the app.
 window.notifyEvents=[];
 window.zeusNotify={onEvent(e){window.notifyEvents.push(e);}};
+// Like the Automations section and the results page of Zeus Editor: the page keeps the automation events of the app.
+window.automationEvents=[];
+window.zeusAutomations={onEvent(e){window.automationEvents.push(e);}};
 window.zeusApp={openSettings(){window.settingsOpened=(window.settingsOpened||0)+1;},onUpdateEvent(e){window.updateEvents.push(e);},closeState:async()=>{
  if(document.getElementById('zeus-message').value.trim())return {safe_to_close:false,reason:'composer-draft'};
  if(pending)return {safe_to_close:false,reason:'busy'};

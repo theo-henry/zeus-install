@@ -76,7 +76,9 @@ final class ZeusSession: TerminalSource {
     /// the Google Cloud access first (zeus-editor src/eu/preflight.js); a failed check stops it with exit code 3.
     /// An EU session starts only while the EU vault is open: its Claude Code folder and its data are in the vault, and
     /// zeus refuses EU mode without the vault marker. The app opens the vault before it starts EU sessions.
-    init(mode: ZeusMode = .standard) throws {
+    /// `project`: the project of a new chat (`zeus --project`, Zeus Editor with automations), for "Continue in a new chat"
+    /// of an automation run.
+    init(mode: ZeusMode = .standard, project: String? = nil) throws {
         self.mode = mode
         startedAt = Date()
         let env = ShellEnvironment.make()
@@ -96,7 +98,7 @@ final class ZeusSession: TerminalSource {
                 "The EU vault is locked. Start the EU chat again to unlock it with Touch ID."])
         }
         if isolated { EUStatusLine.sync() }
-        let arguments = (mode == .eu ? ["--eu"] : []) + ["--no-open"]
+        let arguments = (mode == .eu ? ["--eu"] : []) + ["--no-open"] + (project.map { ["--project", $0] } ?? [])
         var executable = Paths.zeusCommand
         var launchArguments = arguments
         if mode == .standard {
@@ -198,8 +200,8 @@ final class SessionManager {
     var onChange: (() -> Void)?
 
     @discardableResult
-    func start(mode: ZeusMode) throws -> ZeusSession {
-        let session = try ZeusSession(mode: mode)
+    func start(mode: ZeusMode, project: String? = nil) throws -> ZeusSession {
+        let session = try ZeusSession(mode: mode, project: project)
         add(session)
         return session
     }

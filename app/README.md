@@ -180,6 +180,7 @@ A small native macOS app (Swift, AppKit, and SwiftUI) that starts Zeus without T
   The app has an ad-hoc signature, so the keychain knows it by the hash of its code, which changes with each version: after an app update, the first unlock of the vault makes macOS ask once for the login password, so that the new Zeus can read the key. Click **Always Allow**.
   Another program that asks for the key gets the same question from macOS.
 - **No hidden sessions.** Quitting the app stops every session and every task, and the app leaves the Dock.
+  The one exception is **Automations** (below): while an automation is turned on, a LaunchAgent runs its due times also while the app is closed.
   The red close button of a chat window quits the app, as Cmd+Q and **Quit Zeus** do.
   When Zeus still runs a task in tabs, one sheet names each of them with its tasks: **Quit** stops every task at once and quits, **Cancel** keeps the app open.
   Without a task, the app quits at once.
@@ -223,6 +224,16 @@ A small native macOS app (Swift, AppKit, and SwiftUI) that starts Zeus without T
   The settings pop-up of Zeus Editor shows them; at document start, every Zeus page gets `window.zeusApp.notify = {version: 1}`.
   [docs/notification-bridge.md](../docs/notification-bridge.md) is the contract: the messages of the page, the settings event, and the rules of the marks.
   `make-chime.py` makes the Zeus chime (`Resources/zeus-chime.wav`).
+- **Automations.** Settings > Automations of Zeus Editor saves rules (`~/Library/Application Support/Zeus/automations.json`): a Celonis change digest, data job health, a KPI watch, or a free prompt, in a project, on weekdays at times in a time zone or every N hours.
+  The app runs them on this Mac with `zeus run`, in the mode of the rule, with the environment and the Standard read block of a chat, on the consultant's own Claude usage (`Sources/Zeus/Automations.swift`, `Sources/Zeus/AutomationSchedule.swift`).
+  The app ticks every minute, at its start, and after the Mac wakes.
+  While a rule is turned on, the LaunchAgent `io.github.theo-henry.zeus.automations` starts `Zeus --automations-tick` at login and every 5 minutes, without a window or a Dock icon, and does nothing while the app runs; with no rule on, the app removes it.
+  A planned time that passed while the Mac was off or asleep, or while Zeus was closed, runs once at the next tick, with the count of the times it missed; a paused or edited rule never runs its past times.
+  A run waits for a network, never starts while an update installs, stops after 30 minutes, and runs again after a quit, a crash, or a power loss cut it.
+  Each rule keeps its newest 50 runs in `automation-runs/`; an isolated EU rule keeps them in the EU vault and waits while the vault is locked.
+  A finished run shows a macOS banner as the rule's **notify** and the notification settings say; a click opens the results page at that run, and **Continue in a new chat** opens a chat in the rule's project with the result in its message box, not sent.
+  At document start, every Zeus page gets `window.zeusApp.automations = {version: 1}`.
+  [docs/automations.md](../docs/automations.md) is the contract with Zeus Editor and Zeus: the files, `zeus run`, its exit codes, and the page messages and events.
 - **Links.** Pages on 127.0.0.1 stay in the app (pop-ups open in a new app window). Other links open in the default browser.
 
 ## Build
@@ -269,6 +280,8 @@ It also starts a release build of the app with `ZEUS_APP_TRACE` and checks that 
 The tests set it.
 `ZEUS_APP_TEST_NOTIFY=trace` writes the notification sounds and banners to the trace instead of playing and showing them.
 With it, `ZEUS_APP_TEST_BANNER_PERMISSION=granted|denied|not-determined` gives the banner permission (default `not-determined`, which the first request makes `granted`).
+`ZEUS_APP_TEST_LAUNCHCTL=trace` writes the `launchctl` calls of the automations LaunchAgent to the trace instead of running them (the plist file is still written).
+`ZEUS_APP_TEST_NOW=<ISO 8601 time>` is the time of the automation ticks; `ZEUS_APP_TEST_RUN_LIMIT=<seconds>` replaces the 30-minute limit of a run; `ZEUS_APP_TEST_OFFLINE=1` makes the ticks see no network.
 `ZEUS_APP_TEST_ID=<id>` makes the test actions reach only this app copy.
 `ZEUS_APP_TEST_VAULT_AUTH=allow|cancel|fail` replaces Touch ID for the EU vault with that answer (the test action `test-vault-auth:<answer>` changes it).
 `ZEUS_APP_TEST_JAIL=1` starts Standard sessions in the read block also on a Mac without an EU vault.
@@ -387,6 +400,17 @@ app/test/tab-notify/run.sh
 It tests the tab notifications (`Sources/Zeus/TabNotice.swift` and `Sources/Zeus/TabMarkView.swift`) without app copies and without WebKit: the activity messages of the pages,
 each change of a tab mark (done, question, background, the ring that fills into the dot) and which change alerts, **Only when I'm not looking** and **Always** for the tab in front,
 the banner texts, the default settings, saved and damaged settings, the fields of `notify-settings-set`, and the layers of the pink dot and ring, with and without Reduce motion.
+
+## Test the automations
+
+```bash
+app/test/automations/run.sh
+```
+
+It tests the automations in two parts.
+The unit part (`Sources/Zeus/AutomationSchedule.swift`) checks the rules file, the planned times with time zones and summer time, the catch-up of times missed while the Mac was off, edits, pauses, intervals, and the run IDs.
+The end-to-end part builds the debug app and runs its LaunchAgent tick (`Zeus --automations-tick`) against a temporary home folder with a fake `zeus run`: the catch-up after days off, the run records and arguments, the exit codes, the banners, the timeout, an interrupted run, no network, the lock, the retention, a broken rules file, pause and delete, an EU rule, and the LaunchAgent file (`ZEUS_APP_TEST_LAUNCHCTL=trace`: no real `launchctl`).
+`app/test/sim/run.sh` (Scenario 4b) tests the page bridge, **Run now**, the run events, the banner, **Continue in a new chat**, and the banner click in the real app.
 
 ## Test the EU week
 

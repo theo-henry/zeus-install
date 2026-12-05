@@ -55,6 +55,8 @@ SUITES=(
   "tab lifecycle|120|tab-lifecycle"
   "tab work|120|tab-work"
   "tab notify|120|tab-notify"
+  # Builds the debug app (swift build), then runs the automation ticks against a temporary home folder.
+  "automations|600|automations"
   "eu week|120|eu-week"
   "app lifecycle|120|lifecycle"
   "setup steps|120|setup-steps"
