@@ -52,6 +52,7 @@ SUITES=(
   "google sign-in flow|240|signin-flow"
   "gcloud python|120|gcloud-python"
   "update handoff|120|update-handoff"
+  "update check|120|update-check"
   "tab lifecycle|120|tab-lifecycle"
   "tab work|120|tab-work"
   "tab notify|120|tab-notify"
@@ -72,6 +73,8 @@ SUITES=(
   "update install|600|update|install"
   "update app|600|update|app"
   "update upgrade|600|update|upgrade"
+  # The update button of the title bar: background checks, its pop-up, and an update from it (three app cases).
+  "update button|600|update|button"
   "sim|600|sim"
   "sim eu|600|sim|--eu"
   "sim eu simple|600|sim|--eu-simple"

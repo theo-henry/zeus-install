@@ -279,10 +279,14 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate {
     /// A tab switch started or ended, or the EU vault opened or locked.
     func modeChanged() { strip.modeBar.update(tab: selectedTab) }
 
+    /// The update pop-up of this window, below its update button (`UpdateCenter`).
+    func showUpdatePopover() { strip.updateButton.showPopover() }
+
     #if DEBUG
     /// Test action: what the mode bar of this window shows.
     var modeBarState: String { strip.modeBar.state }
     var weekCost: WeekCostView { strip.modeBar.weekCost }
+    var updateButton: UpdateButton { strip.updateButton }
     /// The tabs that show a mark: "<index>:<mark>", with "~pulse" while the question glow pulses.
     var markedTabs: [String] {
         tabs.indices.compactMap { index in strip.item(of: tabs[index])?.markState.map { "\(index):\($0)" } }
@@ -402,6 +406,8 @@ final class TabStripView: NSView {
     private let addButton = HoverButton(symbol: "plus", label: "New Tab")
     /// The mode of the selected tab (`Standard | EU`), its EU data access and EU session cost, and the EU vault menu.
     let modeBar = ModeBarView()
+    /// Shows when a newer Zeus release exists (`UpdateCenter`), left of the mode bar.
+    let updateButton = UpdateButton()
     private var leadingConstraint: NSLayoutConstraint!
 
     init(controller: ChatWindowController) {
@@ -419,17 +425,22 @@ final class TabStripView: NSView {
         addButton.target = self
         addButton.action = #selector(newTab)
         addSubview(addButton)
-        modeBar.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(modeBar)
+        // The update button and the mode bar in one row: a hidden update button takes no room.
+        let trailing = NSStackView(views: [updateButton, modeBar])
+        trailing.orientation = .horizontal
+        trailing.alignment = .centerY
+        trailing.spacing = 12
+        trailing.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(trailing)
         leadingConstraint = stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 80)
         NSLayoutConstraint.activate([
             leadingConstraint,
             stack.centerYAnchor.constraint(equalTo: centerYAnchor),
             addButton.leadingAnchor.constraint(equalTo: stack.trailingAnchor, constant: 4),
             addButton.centerYAnchor.constraint(equalTo: centerYAnchor),
-            addButton.trailingAnchor.constraint(lessThanOrEqualTo: modeBar.leadingAnchor, constant: -12),
-            modeBar.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            modeBar.centerYAnchor.constraint(equalTo: centerYAnchor),
+            addButton.trailingAnchor.constraint(lessThanOrEqualTo: trailing.leadingAnchor, constant: -12),
+            trailing.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            trailing.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
     }
 

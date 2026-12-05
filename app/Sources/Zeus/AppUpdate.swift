@@ -6,11 +6,13 @@ import WebKit
 /// A page posts to `window.webkit.messageHandlers.zeusApp`:
 /// - `{type: "app-update-check"}`: the app asks the zeus repo for its app releases (`Updater.listReleases`) and answers
 ///   in that page with `window.zeusApp.onUpdateEvent({type: "app-update-check", status, version, latest, notes, message?,
-///   error?, available})` (the contract of zeus-editor, docs/chat.md). `status` is "current", "available" (the app can
-///   install `latest` now), or "error". `version` is the installed version, `latest` the newest app release (or null),
-///   and `notes` the release notes of every release newer than `version` (an array). When GitHub does not answer, or
-///   when this copy cannot update itself, `status` is "error", `error` is "no-gh", "unreachable", "no-release",
-///   "development", or "cannot-update", and `message` says it in words.
+///   error?, available, lastCheck})` (the contract of zeus-editor, docs/chat.md). `status` is "current", "available" (the
+///   app can install `latest` now), or "error". `version` is the installed version, `latest` the newest app release (or
+///   null), and `notes` the release notes of every release newer than `version` (an array). When GitHub does not answer,
+///   or when this copy cannot update itself, `status` is "error", `error` is "no-gh", "unreachable" (no answer, or no
+///   access), "no-release", "development", or "cannot-update", and `message` says it in words. `lastCheck` is the last
+///   check of the app (`UpdateCheckRecord.pageInfo`), also one in the background: `{at, result, latest?, text}`, with
+///   `text` "Last checked: <time>, result: <result>"; it is missing before the first check.
 /// - `{type: "app-update-apply"}`: the page that asked gets `{type: "app-update-apply", status: "started" | "error",
 ///   message?}` as soon as the new release is found ("error" when it is not, or when this copy cannot update itself).
 ///   The app downloads and checks the newest release as at launch, waits until no tab
@@ -54,8 +56,13 @@ final class AppUpdate {
     private func check(for webView: WKWebView?) {
         Trace.log("app update: check")
         DispatchQueue.global(qos: .userInitiated).async {
-            let event = Self.checkEvent(Updater.listReleases(timeout: Updater.pageCheckTimeout))
+            let list = Updater.listReleases(timeout: Updater.pageCheckTimeout)
             DispatchQueue.main.async {
+                UpdateCenter.shared.record(list, source: "page")
+                var event = Self.checkEvent(list)
+                if let record = UpdateCenter.shared.record {
+                    event["lastCheck"] = record.pageInfo(installed: Updater.currentVersion, now: Date())
+                }
                 Trace.log("app update: answer \(event["status"] as? String ?? "-") \(event["latest"] as? String ?? "-") available=\(event["available"] as? Bool ?? false) error=\(event["error"] as? String ?? "-")")
                 if let webView { Self.send(event, to: webView) }
             }
@@ -68,9 +75,11 @@ final class AppUpdate {
                                     "latest": NSNull(), "notes": [String](), "available": false]
         let releases: [Updater.Release]
         switch list {
-        case .failed(let why):
-            let error = why == "no gh" ? "no-gh" : "unreachable"
-            return failed(&event, error)
+        case .failed(let failure, _):
+            guard failure != .noGH else { return failed(&event, "no-gh") }
+            _ = failed(&event, "unreachable")
+            if failure == .noAccess { event["message"] = message(for: "no-access") }
+            return event
         case .releases(let list):
             releases = list
         }
@@ -103,10 +112,11 @@ final class AppUpdate {
         return event
     }
 
-    private static func message(for error: String) -> String {
+    static func message(for error: String) -> String {
         switch error {
         case "no-gh": return "The GitHub CLI (gh) is not installed. Run the Zeus Setup."
         case "unreachable": return "GitHub did not answer. Check the internet connection and your GitHub login (gh auth status)."
+        case "no-access": return "GitHub gave no access to the Zeus releases. Check your GitHub login (gh auth status) and your access to the Zeus repos."
         case "no-release": return "The zeus repo has no Zeus app release."
         case "development": return "This is a development build of the Zeus app. It does not update itself."
         case "cannot-update": return "This copy of the Zeus app cannot update itself. Install the new version with the Zeus install line."
@@ -116,6 +126,9 @@ final class AppUpdate {
     }
 
     // MARK: Apply
+
+    /// "Update and Restart" of the update button (`UpdateCenter`): the same update as Update now of a page.
+    func startUpdate() { apply(from: nil) }
 
     private func apply(from webView: WKWebView?) {
         requester = webView ?? requester
@@ -131,6 +144,7 @@ final class AppUpdate {
             let error = Version(Updater.currentVersion) == nil ? "development" : "cannot-update"
             reply(["type": "app-update-apply", "status": "error", "message": Self.message(for: error)])
             broadcast(["type": "app-update-failed", "error": error, "message": Self.message(for: error)])
+            UpdateCenter.shared.updateFailed(message: Self.message(for: error))
             return
         }
         Trace.log("app update: apply")
@@ -138,7 +152,9 @@ final class AppUpdate {
         version = nil
         sendProgress()
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = Updater.checkAndDownload(timeout: Updater.pageCheckTimeout) { version in
+            let result = Updater.checkAndDownload(timeout: Updater.pageCheckTimeout, onChecked: { outcome in
+                DispatchQueue.main.async { UpdateCenter.shared.record(outcome, source: "update") }
+            }) { version in
                 DispatchQueue.main.async {
                     self.version = version
                     self.reply(["type": "app-update-apply", "status": "started"])
@@ -156,6 +172,11 @@ final class AppUpdate {
                     // A page that did not get "started" yet (the release was not found) gets its error here.
                     if self.version == nil { self.reply(["type": "app-update-apply", "status": "error", "message": Self.message(for: error)]) }
                     self.broadcast(["type": "app-update-failed", "error": error, "message": Self.message(for: error)])
+                    if error == "up-to-date" {
+                        UpdateCenter.shared.updateStep(nil, version: nil, busy: 0)
+                    } else {
+                        UpdateCenter.shared.updateFailed(message: Self.message(for: error))
+                    }
                 case .ready(let update):
                     self.version = update.version
                     self.app?.apply(.updateReady)
@@ -198,6 +219,7 @@ final class AppUpdate {
                 // The new copy did not start or confirm: this copy runs on and opens the same tabs again.
                 TabRestore.remove()
                 app.reopenAfterFailedUpdate(restore, version: update.version)
+                UpdateCenter.shared.updateStep(nil, version: nil, busy: 0)
             }
         }
     }
@@ -212,6 +234,7 @@ final class AppUpdate {
         if step == .waiting { event["busy"] = busyTabs }
         Trace.log("app update: progress \(state)")
         broadcast(event)
+        UpdateCenter.shared.updateStep(step, version: version, busy: busyTabs)
     }
 
     /// To the page that asked, as the answer of its `app-update-apply`.
