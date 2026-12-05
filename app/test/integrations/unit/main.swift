@@ -116,6 +116,11 @@ do {
         check("\(name) without a file is damaged", store5.read().0 == .damaged)
         check("\(name): a write does not crash and changes nothing", (try? store5.write(RegistryBody.empty)) == nil
               && !FileManager.default.fileExists(atPath: work + "/registry5.json") && stored.data == Data(item.utf8))
+        try #"{"version": 2, "body": {}, "mac": "x"}"#.write(toFile: work + "/registry5.json", atomically: true, encoding: .utf8)
+        check("\(name) with a file of a newer version is newer, never damaged", store5.read().0 == .newer)
+        try #"{"version": 1, "body": {"revision": 1, "connections": []}, "mac": "x"}"#.write(toFile: work + "/registry5.json", atomically: true, encoding: .utf8)
+        check("\(name) with a version 1 file is damaged", store5.read().0 == .damaged)
+        unlink(work + "/registry5.json")
         try stored.deleteRegistryKey()
         check("\(name): after a reset, the registry works again", store5.read().0 == .ok && (try? store5.write(RegistryBody.empty))?.revision == 1)
         unlink(work + "/registry5.json")
