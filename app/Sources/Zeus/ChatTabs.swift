@@ -292,10 +292,22 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate {
         tabs.indices.compactMap { index in strip.item(of: tabs[index])?.markState.map { "\(index):\($0)" } }
     }
     /// Where the tabs start, and whether the toolbar bar of full screen hides until the pointer goes to the top of the screen.
+    /// In full screen, macOS moves the title bar and its toolbar into a window of their own. When the bar hides, that window
+    /// waits at the top of the screen and goes above the top edge of this window; when it always shows, it ends at the top
+    /// edge of this window and covers the tabs. The test reads the place of that window, not `NSApp.presentationOptions`:
+    /// the options of Zeus read empty while another app is active, and in the tests Zeus runs behind the active app
+    /// (ZEUS_APP_TEST_BACKGROUND). The place of the bar stays when another app becomes active.
     var layoutState: String {
         guard let window else { return "none" }
         let fullScreen = window.styleMask.contains(.fullScreen)
-        let toolbar = !fullScreen ? "-" : NSApp.presentationOptions.contains(.autoHideToolbar) ? "auto-hide" : "always"
+        let toolbar: String
+        if !fullScreen {
+            toolbar = "-"
+        } else if let bar = window.standardWindowButton(.closeButton)?.window, bar !== window {
+            toolbar = bar.frame.maxY > window.frame.maxY + 1 ? "auto-hide" : "always"
+        } else {
+            toolbar = "unknown"
+        }
         return "fullScreen=\(fullScreen) firstTab=\(strip.firstTabFrame.map { "\(Int($0.minX))" } ?? "-") toolbar=\(toolbar)"
     }
     #endif

@@ -640,6 +640,10 @@ check "a tab that shows again with its terminal open gives the keyboard back to 
 # Full screen, twice: the tabs move to the left edge, where the window buttons were, and the bar of the title bar and
 # toolbar hides with the menu bar. A bar that always shows covers the tabs (white under a light page).
 # Full screen needs its own Space: the window comes in front for these few seconds.
+# The toolbar value comes from the place of the bar window that macOS makes for full screen, not from the presentation
+# options of Zeus: they read empty while another app is active, and on macOS 27 the app that was active (for example,
+# the terminal that runs the test) keeps or takes back the activation during these seconds. The place of the bar stays
+# when another app becomes active.
 layout_has() {
   local before
   before="$(grep -c "window layout: " "$TRACE" || true)"
