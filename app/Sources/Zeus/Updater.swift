@@ -122,12 +122,12 @@ enum Updater {
     /// Checks for a newer app release and installs it. Calls `done(false)` on the main queue when the app
     /// continues with this version, or `done(true)` when a new copy runs and this copy quits.
     /// `onChecked` gets the result of the release read on the main queue, before `done`.
-    static func checkAtLaunch(onChecked: @escaping (UpdateCheckOutcome) -> Void, done: @escaping (Bool) -> Void) {
+    static func checkAtLaunch(onChecked: @escaping (ReleaseList) -> Void, done: @escaping (Bool) -> Void) {
         guard let reason = skipReason() else {
             UpdateWindow.shared.show()
             DispatchQueue.global(qos: .userInitiated).async {
-                let result = checkAndDownload(timeout: checkTimeout, onChecked: { outcome in
-                    DispatchQueue.main.async { onChecked(outcome) }
+                let result = checkAndDownload(timeout: checkTimeout, onChecked: { list in
+                    DispatchQueue.main.async { onChecked(list) }
                 }) { version in
                     DispatchQueue.main.async { UpdateWindow.shared.showDownload(version: version) }
                 }
@@ -215,11 +215,11 @@ enum Updater {
 
     /// Off the main queue: finds the newest release, then downloads and checks it. `onChecked` gets the result of the
     /// release read, and `onDownload` the version before the download starts.
-    static func checkAndDownload(timeout: TimeInterval, onChecked: (UpdateCheckOutcome) -> Void = { _ in },
+    static func checkAndDownload(timeout: TimeInterval, onChecked: (ReleaseList) -> Void = { _ in },
                                  onDownload: (String) -> Void) -> CheckResult {
         guard let current = Version(currentVersion) else { return .none("version \(currentVersion)") }
         let list = listReleases(timeout: timeout)
-        if let outcome = outcome(list) { onChecked(outcome) }
+        onChecked(list)
         let releases: [Release]
         switch list {
         case .failed(_, let why): return .none(why)

@@ -195,7 +195,7 @@ enum UpdateSchedule {
         guard let record else { return true }
         // A clock that went back: the next check fixes the times.
         if record.checkedAt > now { return true }
-        if record.failure != nil, now.timeIntervalSince(record.checkedAt) >= retryAfterFailure { return true }
+        if record.failure != nil { return now.timeIntervalSince(record.checkedAt) >= retryAfterFailure }
         guard let answered = record.answeredAt, answered <= now else { return true }
         return now.timeIntervalSince(answered) >= every
     }

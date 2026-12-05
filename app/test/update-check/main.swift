@@ -87,7 +87,13 @@ check("a wake after days off asks GitHub (the Mac was off: the clock counts, not
       UpdateSchedule.isDue(current, reason: .wake, now: later(3 * 86400)))
 check("a failed check is tried again after 30 min", !UpdateSchedule.isDue(failedAfterCurrent, reason: .tick, now: later(600 + 29 * 60))
       && UpdateSchedule.isDue(failedAfterCurrent, reason: .tick, now: later(600 + 30 * 60)))
-check("a copy that never got an answer checks on the next tick after a failure", UpdateSchedule.isDue(neverAnswered, reason: .tick, now: later(30 * 60)))
+check("a copy that never got an answer checks again 30 min after a failure", !UpdateSchedule.isDue(neverAnswered, reason: .tick, now: later(10 * 60))
+      && UpdateSchedule.isDue(neverAnswered, reason: .tick, now: later(30 * 60)))
+let failedAfterOldAnswer = UpdateCheckRecord.after(current, outcome: .failed(.unreachable), now: later(5 * 3600))
+check("a failed check after an answer older than 4 hours waits 30 min",
+      !UpdateSchedule.isDue(failedAfterOldAnswer, reason: .tick, now: later(5 * 3600 + 10 * 60))
+      && !UpdateSchedule.isDue(failedAfterOldAnswer, reason: .wake, now: later(5 * 3600 + 10 * 60))
+      && UpdateSchedule.isDue(failedAfterOldAnswer, reason: .tick, now: later(5 * 3600 + 30 * 60)))
 check("the check after a launch without an answer always runs", UpdateSchedule.isDue(current, reason: .afterLaunch, now: later(1)))
 check("a clock that went back makes a check due", UpdateSchedule.isDue(current, reason: .tick, now: later(-60)))
 

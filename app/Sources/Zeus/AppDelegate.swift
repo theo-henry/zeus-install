@@ -114,9 +114,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         // An update installs by itself only here, before any Zeus session starts. Later updates wait for a click.
         apply(.launchUpdateStarted)
         var launchOutcome: UpdateCheckOutcome?
-        Updater.checkAtLaunch(onChecked: { outcome in
-            launchOutcome = outcome
-            UpdateCenter.shared.record(outcome, source: "launch")
+        Updater.checkAtLaunch(onChecked: { list in
+            launchOutcome = Updater.outcome(list)
+            UpdateCenter.shared.record(list, source: "launch")
         }) { [weak self] relaunching in
             guard let self, !relaunching else { return }
             self.startZeus(launchChecked: true, launchOutcome: launchOutcome)
@@ -167,6 +167,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         AutomationCenter.shared.stopForQuit()
         SpeechService.shared.cancelAll(reason: "app quits")
         DictationRuntime.shared.shutdown()
+        UpdateLog.shared.flush()
     }
 
     /// A click on the Dock icon while no window is open.

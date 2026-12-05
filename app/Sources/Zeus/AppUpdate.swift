@@ -152,8 +152,8 @@ final class AppUpdate {
         version = nil
         sendProgress()
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = Updater.checkAndDownload(timeout: Updater.pageCheckTimeout, onChecked: { outcome in
-                DispatchQueue.main.async { UpdateCenter.shared.record(outcome, source: "update") }
+            let result = Updater.checkAndDownload(timeout: Updater.pageCheckTimeout, onChecked: { list in
+                DispatchQueue.main.async { UpdateCenter.shared.record(list, source: "update") }
             }) { version in
                 DispatchQueue.main.async {
                     self.version = version
