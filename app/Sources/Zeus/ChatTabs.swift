@@ -287,11 +287,17 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate {
     var markedTabs: [String] {
         tabs.indices.compactMap { index in strip.item(of: tabs[index])?.markState.map { "\(index):\($0)" } }
     }
+    /// The presentation options that macOS took from `window(_:willUseFullScreenPresentationOptions:)` for the full
+    /// screen of this window. macOS applies them while Zeus is the active app. `NSApp.presentationOptions` cannot tell
+    /// them in a test: Zeus runs behind the active app (ZEUS_APP_TEST_BACKGROUND), and on macOS 27 the app that was
+    /// active keeps or takes back the activation, so the options of Zeus read empty.
+    private var fullScreenOptions: NSApplication.PresentationOptions?
     /// Where the tabs start, and whether the toolbar bar of full screen hides until the pointer goes to the top of the screen.
     var layoutState: String {
         guard let window else { return "none" }
         let fullScreen = window.styleMask.contains(.fullScreen)
-        let toolbar = !fullScreen ? "-" : NSApp.presentationOptions.contains(.autoHideToolbar) ? "auto-hide" : "always"
+        let toolbar = !fullScreen ? "-"
+            : fullScreenOptions.map { $0.contains(.autoHideToolbar) ? "auto-hide" : "always" } ?? "unknown"
         return "fullScreen=\(fullScreen) firstTab=\(strip.firstTabFrame.map { "\(Int($0.minX))" } ?? "-") toolbar=\(toolbar)"
     }
     #endif
@@ -333,13 +339,20 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate {
     /// with the menu bar, when the pointer goes to the top of the screen, as the title bar of a window in full screen.
     func window(_ window: NSWindow, willUseFullScreenPresentationOptions proposedOptions: NSApplication.PresentationOptions = [])
         -> NSApplication.PresentationOptions {
-        proposedOptions.union(.autoHideToolbar)
+        let options = proposedOptions.union(.autoHideToolbar)
+        #if DEBUG
+        fullScreenOptions = options
+        #endif
+        return options
     }
 
     /// The window buttons go in full screen and come back after it: the tabs move to the left edge and back.
     func windowDidEnterFullScreen(_ notification: Notification) { strip.needsLayout = true }
     func windowDidExitFullScreen(_ notification: Notification) {
         strip.needsLayout = true
+        #if DEBUG
+        fullScreenOptions = nil
+        #endif
         // Tests (ZEUS_APP_TEST_BACKGROUND): the window goes back behind the windows of other apps.
         if Front.background { Front.show(window) }
     }
