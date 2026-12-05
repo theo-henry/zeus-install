@@ -488,12 +488,23 @@ final class ChatTab: NSObject {
 
     /// "Open in a new tab" of Settings > Integrations: the tab as it is now, for a new tab that continues the same Claude
     /// Code session with the unsent text of the message box (`TabRestore`). Calls back on the main queue with nil when Zeus
-    /// starts or works in the tab, or when its launcher does not answer or has no Claude Code session.
+    /// starts or works in the tab (its chat page or its launcher says so), or when the chat page or the launcher does not
+    /// answer, or the launcher has no Claude Code session.
     func continuation(completion: @escaping (TabRestore.Tab?) -> Void) {
         guard lifecycle.activity == .chat else {
             DispatchQueue.main.async { completion(nil) }
             return
         }
+        closeState { [weak self] reason in
+            guard let self, !["busy", "pending-message", "starting", "unavailable"].contains(reason ?? "") else {
+                completion(nil)
+                return
+            }
+            self.launcherContinuation(completion: completion)
+        }
+    }
+
+    private func launcherContinuation(completion: @escaping (TabRestore.Tab?) -> Void) {
         capture { [weak self] tab, state in
             guard let self, self.lifecycle.activity == .chat, let state, TabWork.tasks(launcherState: state).isEmpty,
                   state["restarting"] as? Bool != true, let id = state["sessionId"] as? String, !id.isEmpty else {
