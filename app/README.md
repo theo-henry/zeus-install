@@ -409,7 +409,7 @@ app/test/automations/run.sh
 
 It tests the automations in two parts.
 The unit part (`Sources/Zeus/AutomationSchedule.swift`) checks the rules file, the planned times with time zones and summer time, the catch-up of times missed while the Mac was off, edits, pauses, intervals, and the run IDs.
-The end-to-end part builds the debug app and runs its LaunchAgent tick (`Zeus --automations-tick`) against a temporary home folder with a fake `zeus run`: the catch-up after days off, the run records and arguments, the exit codes, the banners, the timeout, an interrupted run, no network, the lock, the retention, a broken rules file, pause and delete, an EU rule, and the LaunchAgent file (`ZEUS_APP_TEST_LAUNCHCTL=trace`: no real `launchctl`).
+The end-to-end part builds the debug app and runs its LaunchAgent tick (`Zeus --automations-tick`) against a temporary home folder with a fake `zeus run`: a tick without automations that makes no file, the catch-up after days off, the run records and arguments, the exit codes, the banners, the timeout, an interrupted run, no network, the lock, the retention, a broken rules file, pause and delete, an EU rule, and the LaunchAgent file (`ZEUS_APP_TEST_LAUNCHCTL=trace`: no real `launchctl`).
 `app/test/sim/run.sh` (Scenario 4b) tests the page bridge, **Run now**, the run events, the banner, **Continue in a new chat**, and the banner click in the real app.
 
 ## Test the EU week
