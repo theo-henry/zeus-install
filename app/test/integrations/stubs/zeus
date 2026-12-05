@@ -1,0 +1,4 @@
+#!/bin/sh
+# The stub `zeus` of the integration tests: like ~/.local/bin/zeus, it execs node, so the process keeps the pid that the app
+# started (the broker's launcher rule). launcher.mjs has the behavior.
+exec node "$(dirname "$0")/launcher.mjs" "$@"

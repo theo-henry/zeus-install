@@ -6,12 +6,12 @@
 # home folder, Claude Code, and GitHub login are not used. The test presses the app's buttons through
 # its debug test actions (active only with ZEUS_APP_TRACE) and checks the trace.
 #
-# Usage: app/test/sim/run.sh [--eu | --eu-simple | --vault | --signin | --quit] [screenshot-folder]
+# Usage: app/test/sim/run.sh [--eu | --eu-simple | --vault | --signin | --quit | --integrations] [screenshot-folder]
 # With a folder, it saves a screenshot of each app window state there (the app's windows only).
 # --eu runs only the EU mode scenario with isolation (the EU vault), --eu-simple only the simple EU scenario (no
 # isolation), --vault only the EU vault and Standard read block scenario, --signin only the Google sign-in step of
-# the setup, and --quit only the quit question whose window closes (app/test/run-all.sh runs each part with its own
-# time limit).
+# the setup, --quit only the quit question whose window closes, and --integrations only the page bridge and the native
+# sheets of Settings > Integrations (app/test/run-all.sh runs each part with its own time limit).
 
 # check runs its test, in single quotes, with eval; ShellCheck does not see the variables in it.
 # shellcheck disable=SC2016,SC2034
@@ -26,6 +26,7 @@ if [ "${1:-}" = "--eu-simple" ]; then PART=eu-simple; shift; fi
 if [ "${1:-}" = "--vault" ]; then PART=vault; shift; fi
 if [ "${1:-}" = "--signin" ]; then PART=signin; shift; fi
 if [ "${1:-}" = "--quit" ]; then PART=quit; shift; fi
+if [ "${1:-}" = "--integrations" ]; then PART=integrations; shift; fi
 SHOTS="${1:-}"
 # The simulated Mac has its own Claude Code folder in the temporary home folder. A CLAUDE_CONFIG_DIR of the shell that
 # runs the test (for example a Claude Code session) would point the simulated claude and the app at a real folder, and
@@ -105,6 +106,7 @@ cleanup() {
   [ -n "$APP_PID" ] && kill "$APP_PID" 2>/dev/null || true
   # The vault scenario: its mounted vault and its keychain go before the work folder.
   if declare -F vault_cleanup >/dev/null; then vault_cleanup; fi
+  if declare -F integrations_cleanup >/dev/null; then integrations_cleanup; fi
   [ -n "${MODEL_SERVER_PID:-}" ] && kill "$MODEL_SERVER_PID" 2>/dev/null || true
   defaults delete "$PREFS_DOMAIN" >/dev/null 2>&1 || true
   # defaults delete can leave the empty settings file of the domain.
@@ -276,6 +278,8 @@ source "$SIM_DIR/vault.sh"
 source "$SIM_DIR/signin.sh"
 # shellcheck source=app/test/sim/quit.sh
 source "$SIM_DIR/quit.sh"
+# shellcheck source=app/test/sim/integrations.sh
+source "$SIM_DIR/integrations.sh"
 if [ "$PART" != main ]; then
   case "$PART" in
     eu) eu_scenario ;;
@@ -283,6 +287,7 @@ if [ "$PART" != main ]; then
     vault) vault_scenario ;;
     signin) signin_scenario ;;
     quit) quit_scenario ;;
+    integrations) integrations_scenario ;;
   esac
   echo
   if [ "$FAILURES" -eq 0 ]; then

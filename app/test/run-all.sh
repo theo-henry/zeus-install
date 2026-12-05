@@ -56,6 +56,8 @@ SUITES=(
   "tab lifecycle|120|tab-lifecycle"
   "tab work|120|tab-work"
   "tab notify|120|tab-notify"
+  # The integrations broker without the app: the registry, the caller rules, the binding, the sign-in checks.
+  "integrations unit|300|integrations|unit"
   # Builds the debug app (swift build), then runs the automation ticks against a temporary home folder.
   "automations|600|automations"
   "eu week|120|eu-week"
@@ -76,6 +78,8 @@ SUITES=(
   "update upgrade|600|update|upgrade"
   # The update button of the title bar: background checks, its pop-up, and an update from it (three app cases).
   "update button|600|update|button"
+  # The integrations broker in the debug app, with the Atlassian stand-in and the stub launcher (builds the development app).
+  "integrations e2e|900|integrations|e2e"
   # The main sim part took 8 to 11 minutes on a busy Mac (load average 45 to 50).
   "sim|900|sim"
   "sim eu|600|sim|--eu"
@@ -83,6 +87,8 @@ SUITES=(
   "sim vault|600|sim|--vault"
   "sim sign-in|600|sim|--signin"
   "sim quit|300|sim|--quit"
+  # Settings > Integrations: the page bridge and the native sheets in the real app, with the Atlassian stand-in.
+  "sim integrations|600|sim|--integrations"
 )
 
 suite_dirs=" "

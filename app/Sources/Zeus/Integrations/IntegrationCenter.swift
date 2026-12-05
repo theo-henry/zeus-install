@@ -156,12 +156,15 @@ final class IntegrationCenter {
                 }
             }
         case "integrations-reset":
-            guard broker.registryState().0 != .keychainUnavailable else {
-                result(webView, requestID, .failure(IntegrationError("registry-error")))
-                return true
-            }
-            ask(.reset, tab: tab, page: webView, requestId: requestID) {
-                self.change(webView, requestID, connection: nil, needsRegistry: false) { try broker.reset() }
+            broker.work.async {
+                // A locked Keychain never offers a reset: unlock it instead.
+                let locked = broker.registryState().0 == .keychainUnavailable
+                DispatchQueue.main.async {
+                    guard !locked else { self.result(webView, requestID, .failure(IntegrationError("registry-error"))); return }
+                    self.ask(.reset, tab: tab, page: webView, requestId: requestID) {
+                        self.change(webView, requestID, connection: nil, needsRegistry: false) { try broker.reset() }
+                    }
+                }
             }
         case "integration-reopen-tab": reopen(tab: tab, page: webView, requestId: requestID)
         default:
@@ -453,6 +456,7 @@ final class IntegrationCenter {
             var event: [String: Any] = ["type": "integrations-status", "thisTab": ["state": "eu", "detail": NSNull(), "canReopen": false],
                                         "providers": [Any](), "connections": [Any](), "attempts": [Any]()]
             if let requestId { event["requestId"] = requestId }
+            Trace.log("integrations: status thisTab=eu")
             send(event, to: page)
             return
         }
@@ -466,6 +470,7 @@ final class IntegrationCenter {
                 if let requestId { event["requestId"] = requestId }
                 DispatchQueue.main.async {
                     guard let page else { return }
+                    Trace.log("integrations: status thisTab=\((event["thisTab"] as? [String: Any])?["state"] as? String ?? "-")")
                     self.send(event, to: page)
                 }
             }
@@ -605,13 +610,11 @@ final class IntegrationCenter {
         alert.messageText = words.title
         alert.informativeText = words.text
         let cancel = alert.addButton(withTitle: "Cancel")
-        cancel.keyEquivalent = "\r"
         let action = alert.addButton(withTitle: words.action)
-        action.keyEquivalent = ""
         sheet = alert
         tab.host?.select(tab)
         Front.show(window)
-        Trace.log("integrations: sheet \(kind.name) default=\(cancel.title) action-key=\(action.keyEquivalent.isEmpty ? "none" : "set")")
+        Front.activate()
         Front.beginSheet(alert, for: window) { [weak self] response in
             guard let self else { return }
             self.sheet = nil
@@ -623,6 +626,11 @@ final class IntegrationCenter {
                 self.result(page, requestId, .failure(IntegrationError("cancelled")))
             }
         }
+        // NSAlert gives the buttons their keys when it shows (Escape to a button named Cancel), so the keys are set after.
+        cancel.keyEquivalent = "\r"
+        action.keyEquivalent = ""
+        let returnKey = alert.buttons.first { $0.keyEquivalent == "\r" }?.title ?? "none"
+        Trace.log("integrations: sheet \(kind.name) default=\(returnKey) action-key=\(action.keyEquivalent.isEmpty ? "none" : "set")")
     }
 
     // MARK: Tests
@@ -639,6 +647,22 @@ final class IntegrationCenter {
                 return true
             }
             parent.endSheet(sheet.window, returnCode: NSApplication.ModalResponse(rawValue: 1000 + index))
+        // Return on the open sheet: the button that has Return as its key equivalent takes it. A test app cannot take
+        // the focus from the app in front, so the test presses that button as AppKit does for the key.
+        case "test-integration-sheet-key":
+            guard let sheet else {
+                Trace.log("integrations: test sheet none")
+                return true
+            }
+            let buttons = sheet.buttons.filter { $0.keyEquivalent == "\r" }
+            Trace.log("integrations: test sheet return-key buttons=\(buttons.map(\.title))")
+            buttons.first?.performClick(nil)
+        // A Zeus Editor pop-up of the last tab's page (`window.open` of a local page).
+        case "test-integration-open-popup":
+            lastTab?.webView.evaluateJavaScript("window.open('/review/integrations-test', '_blank'); void 0")
+        // The main frame of the last tab goes to another page (another local server).
+        case "test-integration-navigate":
+            if let url = URL(string: argument) { lastTab?.webView.load(URLRequest(url: url)) }
         case "test-integration-frame-post":
             let script = """
                 const frame = document.createElement('iframe');
