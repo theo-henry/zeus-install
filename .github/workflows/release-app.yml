@@ -1,0 +1,69 @@
+# Releases the Zeus app when app/, install.sh, or install-app.sh changed since the commit of the newest app release.
+# Two workflows call it: CI (.github/workflows/ci.yml) after the tests of a push to main pass, and the scheduled
+# release check (.github/workflows/release-reconcile.yml) when the tests of main passed but no release was made.
+# install.sh and install-app.sh are included because the app downloads and runs them; a change to the other part
+# of install.sh makes one extra release, which is harmless.
+name: Release the app
+
+on:
+  workflow_call:
+    secrets:
+      ZEUS_RELEASE_TOKEN:
+        # Not required here, so that a missing secret stops the job with the error of the first step.
+        required: false
+    outputs:
+      released:
+        description: true when the job made a release.
+        value: ${{ jobs.release.outputs.released }}
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Release
+    # Always a GitHub-hosted runner, never the self-hosted mac-local runner: the release token is a secret.
+    runs-on: macos-latest
+    timeout-minutes: 30
+    # One release at a time, from CI and from the scheduled check. The job that waits then finds the new release and
+    # does not release again.
+    concurrency:
+      group: zeus-app-release
+      cancel-in-progress: false
+    outputs:
+      released: ${{ steps.release.outcome == 'success' }}
+    env:
+      # A fine-grained token: only theo-henry/zeus, Contents read and write. See "Release the Zeus app" in README.md.
+      GH_TOKEN: ${{ secrets.ZEUS_RELEASE_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Find out if the app changed since the newest app release
+        id: changed
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error title=No release token::The secret ZEUS_RELEASE_TOKEN is not set, so CI cannot release the app. See \"Release the Zeus app\" in README.md."
+            exit 1
+          fi
+          git fetch --quiet origin main
+          if [ "$(git rev-parse origin/main)" != "$(git rev-parse HEAD)" ]; then
+            echo "app=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=No release::A newer commit is on main. Its run releases all app changes since the newest app release."
+            exit 0
+          fi
+          .github/scripts/app-release-state.sh >> "$GITHUB_OUTPUT"
+
+      - name: Release
+        id: release
+        if: steps.changed.outputs.app == 'true'
+        env:
+          RELEASED: ${{ steps.changed.outputs.released }}
+        run: |
+          if [ -n "$RELEASED" ] && git cat-file -e "$RELEASED^{commit}" 2>/dev/null; then
+            ZEUS_RELEASE_NOTE="$(printf 'Changes:\n%s' "$(git log --format='- %s' "$RELEASED..HEAD" -- app install.sh install-app.sh)")"
+            export ZEUS_RELEASE_NOTE
+          fi
+          # The CI token cannot read the private zeus-editor repo, so CI skips the globe check of release.sh.
+          ZEUS_SKIP_GLOBE_CHECK=1 app/release.sh

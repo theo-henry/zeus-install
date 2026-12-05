@@ -1,0 +1,93 @@
+# Every 30 minutes, makes sure that the app changes on main are released, also when the CI run of a merge did not
+# release them (GitHub found no runner, or the run failed). See .github/scripts/release-reconcile.sh.
+# - The tests of main passed, but no release: it runs the release job (.github/workflows/release-app.yml).
+# - GitHub found no runner for the tests of main: it starts the run again, at most up to 3 attempts of the run.
+# - A failed test: it does not start it again.
+# - Main has had unreleased app changes for more than 2 hours: the run fails, and it opens or updates one issue
+#   "The Zeus app release is behind main". The issue closes by itself when the app is released.
+name: Release reconcile
+
+on:
+  schedule:
+    # Every 30 minutes, not at the full hour, when GitHub starts many scheduled runs late.
+    - cron: '13,43 * * * *'
+  # Start a check by hand (Actions > Release reconcile > Run workflow), on main.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-reconcile
+  cancel-in-progress: false
+
+jobs:
+  decide:
+    name: Find out what the app release needs
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # To start a CI run again (rerun) or to start CI by hand (dispatch).
+      actions: write
+    outputs:
+      action: ${{ steps.decide.outputs.action }}
+      reason: ${{ steps.decide.outputs.reason }}
+      sha: ${{ steps.decide.outputs.sha }}
+      run_url: ${{ steps.decide.outputs.run_url }}
+      since: ${{ steps.decide.outputs.since }}
+      behind_minutes: ${{ steps.decide.outputs.behind_minutes }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      # Only to read the releases of the private zeus repo.
+      ZEUS_RELEASE_TOKEN: ${{ secrets.ZEUS_RELEASE_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Find out what the app release needs
+        id: decide
+        run: |
+          if [ -z "$ZEUS_RELEASE_TOKEN" ]; then
+            echo "::error title=No release token::The secret ZEUS_RELEASE_TOKEN is not set, so the check cannot read the app releases. See \"Release the Zeus app\" in README.md."
+            exit 1
+          fi
+          .github/scripts/release-reconcile.sh decide
+
+  release:
+    name: Release the app
+    needs: decide
+    if: needs.decide.outputs.action == 'release'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/release-app.yml
+    secrets:
+      ZEUS_RELEASE_TOKEN: ${{ secrets.ZEUS_RELEASE_TOKEN }}
+
+  report:
+    name: Alert when the release is behind main
+    needs: [decide, release]
+    # Also when the release job was skipped or failed.
+    if: always() && needs.decide.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ACTION: ${{ needs.decide.outputs.action }}
+      REASON: ${{ needs.decide.outputs.reason }}
+      SHA: ${{ needs.decide.outputs.sha }}
+      RUN_URL: ${{ needs.decide.outputs.run_url }}
+      SINCE: ${{ needs.decide.outputs.since }}
+      BEHIND_MINUTES: ${{ needs.decide.outputs.behind_minutes }}
+      RELEASED: ${{ needs.release.outputs.released }}
+      ZEUS_RECONCILE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Alert when the release is behind main
+        run: .github/scripts/release-reconcile.sh report
