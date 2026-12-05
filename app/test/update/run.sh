@@ -965,6 +965,13 @@ if wants settings || wants button; then
     sleep 1
     act test-update-button
     check "after the pop-up closes, no update button shows" 'wait_count "update button: state hidden" 2 10'
+    releases "$STATE"
+    rm "$STATE/releases-offline"
+    act test-update-menu
+    check "Check for Updates… with an answer but no app release shows the error and never up to date" \
+      'wait_for "update check: menu result=no-release" 30 && act test-update-text && wait_count "update button: text Zeus could not check for updates" 2 10 &&
+       grep "update button: text" "$TRACE" | tail -1 | grep -q "result: no Zeus app release was found" && ! grep "update button: text" "$TRACE" | tail -1 | grep -q "up to date"'
+    act test-update-press:close
     quit_chats
   fi
 

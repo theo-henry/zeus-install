@@ -172,6 +172,8 @@ final class UpdateCenter {
                 var message: String?
                 if case .failed(let why, _) = list {
                     failure = why
+                } else if case .failed(let why)? = Updater.outcome(list) {
+                    failure = why
                 } else if Version(self.installed) == nil {
                     message = AppUpdate.message(for: "development")
                 } else if self.offer != nil, Updater.skipReason() != nil {
