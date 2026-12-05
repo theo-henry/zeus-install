@@ -205,10 +205,12 @@ An EU tab gets only `integrations-status` with `thisTab.state` `eu` and no provi
 | `integration-rename` (`connection`, `displayName`) | No | `integration-result` |
 | `integration-sign-out` (`connection`) | Sign out | `integration-result` |
 | `integrations-reset` | Reset | `integration-result` |
-| `integration-reopen-tab` | No | `integration-result`; then the tab starts again |
+| `integration-reopen-tab` | No | `integration-result`; a new tab opens |
 
 `thisTab.state` is `on` (the adapter of the current Claude Code process is connected), `starting` (a ticket is not redeemed yet), `new-tab-needed`, `blocked-by-it`, `name-collision`, `missing-file`, `eu`, or `broker-error`.
-**Open in a new tab** (`integration-reopen-tab`) works only in a tab with no task (`tab-busy` otherwise): the tab gets a new `zeus` session that resumes the same Claude Code session and puts back the unsent text, as after an app update.
+**Open in a new tab** (`integration-reopen-tab`) opens a new tab with a new `zeus` session that resumes the same Claude Code session and puts the unsent text of the message box in its message box, as after an app update.
+The tab that asked stays as it was.
+The answer is `tab-busy` when Zeus starts or works in the tab, or when its launcher does not answer or has no Claude Code session.
 
 ### Native sheets
 
@@ -267,7 +269,7 @@ Each test uses only stand-ins: no real tenant and no real account.
 
 - `app/test/integrations/run.sh unit` builds the broker files without the app and checks the registry MAC, tampering, `newer`, a missing key item, a put-back older copy, a stop between the two writes, a locked Keychain, grant increases and decreases, the project instance, the launcher and adapter rules against fake process tables (the Zeus Editor server, a peer in another tab's tree, a Claude Code child, pid reuse), tickets, the broker over its socket, the sign-in checks (resource, issuer, pins, S256, state, `iss`, read scopes, 3xx), the tool-shape check, the arguments, the JQL builder, ADF to text, the output bounds, the result checks, and the error mapping.
 - `app/test/integrations/run.sh e2e` runs the debug app with a temporary home folder, a test keychain, the stand-in, and the stub launcher (`app/test/integrations/stubs`): connect with two sites, grant, call, and cite; zero provider calls for each refusal (no project, another project, a project switch, an out-of-grant key, paused, signed out, automation, an unknown tool, a raw write op, a spent ticket); `out-of-grant` for a moved issue; `provider-boundary-violation`; `policy-changed` for a pause during a call; refresh rotation; `needs-sign-in` after revocation; `different-account` and a reconnect; `rate-limited`, `offline`, `timeout`, `approval-needed`, and `provider-changed` for both tool-shape changes; `zeus-too-old`; `keychain-unavailable` for an item that macOS does not give and for a locked keychain; sign-out with revocation; and an audit and a trace without a sentinel, token, ticket, email, account, site, or issue key.
-- `app/test/sim/run.sh --integrations` checks the bridge and the sheets in the real app: messages from a review pop-up, an artifact frame, or a page of another `127.0.0.1` port are ignored; Return presses Cancel; an increase without **Share** changes nothing; a decrease applies before the answer; **Open in a new tab** keeps the draft and refuses a busy tab.
+- `app/test/sim/run.sh --integrations` checks the bridge and the sheets in the real app: messages from a review pop-up, an artifact frame, or a page of another `127.0.0.1` port are ignored; Return presses Cancel; an increase without **Share** changes nothing; a decrease applies before the answer; **Open in a new tab** opens a new tab that resumes the session with the draft, keeps the old tab, and refuses a busy tab and a tab whose launcher does not answer.
   `app/test/sim/run.sh --eu-simple` checks that an EU tab gets only the `eu` status and that EU sessions get no socket.
 
 Not tested here: the real Atlassian endpoint and a real Jira tenant (they wait for Apolix IT), and the release test with the installed Claude Code, Zeus, and Zeus Editor together.

@@ -318,16 +318,14 @@ extension IntegrationBroker {
     /// Sign-out: the registry entry and the Keychain item go, the access token is forgotten, and last the refresh token is
     /// revoked (best effort). Calls in progress drop their content (check 14).
     func signOut(_ id: String) throws {
-        let secret = try? keys.readSecret(id)
         let issuer = readRegistry().1?.connection(id)?.issuer
         try modify { body in
             guard body.connection(id) != nil else { throw IntegrationError("unknown-connection") }
             body.connections.removeAll { $0.id == id }
         }
-        try? keys.deleteSecret(id)
-        connections.forget(id)
+        let secret = connections.remove(id)
         audit.record(op: "sign-out", connection: id, outcome: "ok")
-        if let secret = secret ?? nil, let issuer {
+        if let secret, let issuer {
             work.async { [self] in
                 if let endpoints = try? connections.endpoints(issuer: issuer), let revocation = endpoints.revocation {
                     IntegrationOAuth.revoke(revocation, client: secret.clientID, refreshToken: secret.refreshToken, http: http)
@@ -343,9 +341,7 @@ extension IntegrationBroker {
         var ids = Set((try? keys.secretConnections()) ?? [])
         if case let (.ok, body?) = readRegistry() { ids.formUnion(body.connections.map(\.id)) }
         for id in ids {
-            let secret = try? keys.readSecret(id)
-            try? keys.deleteSecret(id)
-            if let secret = secret ?? nil {
+            if let secret = connections.remove(id) {
                 work.async { [self] in
                     if let endpoints = try? connections.endpoints(issuer: secret.issuer), let revocation = endpoints.revocation {
                         IntegrationOAuth.revoke(revocation, client: secret.clientID, refreshToken: secret.refreshToken, http: http)

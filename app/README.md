@@ -459,7 +459,7 @@ app/test/sim/run.sh --integrations [screenshot-folder]
 The tests use only stand-ins: the Atlassian stand-in (`app/test/integrations/atlassian-standin.py`), a stub `zeus` launcher with a stub Claude Code and a stub MCP adapter (`app/test/integrations/stubs`), a stub `scripts/zeus.py` for the policy query, and a test keychain.
 The unit part builds the broker files without the app: the registry and its MAC, grants, the caller rules against fake process tables, tickets, the broker over its socket, the sign-in checks, the JQL builder, ADF to text, the output bounds, and the error mapping.
 The end-to-end part builds the debug app and checks the sign-in, grants, calls with their sources, each refusal without a provider call, the provider errors, refresh rotation, a reconnect, the keychain states, sign-out, and an audit and a trace without client text.
-The simulated Mac part checks the page bridge and the native sheets: messages from a pop-up, an artifact frame, or another local page are ignored, Return presses Cancel, and **Open in a new tab** keeps the draft.
+The simulated Mac part checks the page bridge and the native sheets: messages from a pop-up, an artifact frame, or another local page are ignored, Return presses Cancel, and **Open in a new tab** opens a new tab with the draft and keeps the old tab.
 [docs/integrations.md](../docs/integrations.md) lists what each part checks.
 
 ## Test the EU week

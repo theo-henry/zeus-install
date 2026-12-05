@@ -444,6 +444,53 @@ check("discovery that gets a 3xx answer is refused", throwsCode("provider-error"
     _ = try IntegrationOAuth.discover(resource: resource, pin: pin, http: RedirectHTTP())
 })
 
+// MARK: Refresh and sign-out
+
+print("refresh and sign-out")
+// A fake token endpoint that rotates the refresh token. `during` runs while the refresh waits for the answer.
+final class RotatingTokenHTTP: IntegrationHTTPClient {
+    var during: () -> Void = {}
+    var revoked: [String] = []
+    func send(_ request: URLRequest, timeout: TimeInterval, cancel: HTTPCancel?) throws -> HTTPAnswer {
+        let form = String(decoding: request.httpBody ?? Data(), as: UTF8.self)
+        if request.url?.path == "/revoke" {
+            revoked.append(form)
+            return HTTPAnswer(status: 200, headers: [:], body: Data())
+        }
+        during()
+        return HTTPAnswer(status: 200, headers: ["content-type": "application/json"],
+                          body: Data(#"{"access_token":"access-2","refresh_token":"refresh-2","expires_in":3600}"#.utf8))
+    }
+}
+func refreshSetup(_ http: RotatingTokenHTTP) -> (MemoryIntegrationKeys, ConnectionRuntimes, IntegrationConnection) {
+    let keys = MemoryIntegrationKeys()
+    let entry = connection()
+    keys.secrets[entry.id] = ConnectionSecret(connection: entry.id, provider: entry.provider, issuer: entry.issuer, resource: entry.resource,
+                                              clientID: "client-1", accountID: entry.accountID, cloudID: entry.cloudID,
+                                              refreshToken: "refresh-1", savedAt: "2026-12-05T09:00:00Z")
+    let runtimes = ConnectionRuntimes(http: http, secrets: keys, resource: resource, pin: pin)
+    runtimes.remember(OAuthEndpoints(issuer: entry.issuer, authorization: URL(string: "https://auth.example/authorize")!,
+                                     token: URL(string: "https://auth.example/token")!,
+                                     registration: URL(string: "https://auth.example/register")!,
+                                     revocation: URL(string: "https://auth.example/revoke")!, issParameterRequired: false))
+    return (keys, runtimes, entry)
+}
+do {
+    let http = RotatingTokenHTTP()
+    let (keys, runtimes, entry) = refreshSetup(http)
+    let token = try? runtimes.accessToken(entry).1
+    check("a refresh stores the rotated refresh token in the Keychain item", token == "access-2"
+          && keys.secrets[entry.id]?.refreshToken == "refresh-2" && http.revoked.isEmpty)
+}
+do {
+    let http = RotatingTokenHTTP()
+    let (keys, runtimes, entry) = refreshSetup(http)
+    http.during = { _ = runtimes.remove(entry.id) }
+    check("a sign-out during a refresh: the refresh gives needs-sign-in", throwsCode("needs-sign-in") { _ = try runtimes.accessToken(entry) })
+    check("a sign-out during a refresh: no Keychain item comes back, and the rotated token is revoked",
+          keys.secrets[entry.id] == nil && http.revoked.contains { $0.contains("token=refresh-2") })
+}
+
 // MARK: Tool shape
 
 print("tool shape")
