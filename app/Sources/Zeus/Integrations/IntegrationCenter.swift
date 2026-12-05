@@ -473,7 +473,7 @@ final class IntegrationCenter {
                         self.result(page, requestId, .success((nil, nil)))
                         return
                     }
-                    guard let now, now.draft == state.draft else {
+                    guard let now, now.draft == state.draft, now.terminalDraft == state.terminalDraft else {
                         Trace.log("integrations: tab \(old) changed while the new tab \(new) started; the new tab closes")
                         self.result(page, requestId, .failure(IntegrationError("tab-busy")))
                         opened?.closeWithoutCheck()
