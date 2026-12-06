@@ -17,6 +17,7 @@ import json
 import re
 import secrets
 import signal
+import socketserver
 import sys
 import threading
 import time
@@ -550,11 +551,20 @@ class Handler(BaseHTTPRequestHandler):
         return None
 
 
+class Server(ThreadingHTTPServer):
+    """A ThreadingHTTPServer without the reverse DNS lookup of HTTPServer.server_bind (socket.getfqdn), which can
+    take 30 s or more on a host with slow DNS, so the URL line comes at once."""
+
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=0)
     args = parser.parse_args()
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    server = Server(("127.0.0.1", args.port), Handler)
     server.daemon_threads = True
     server.state = State(f"http://127.0.0.1:{server.server_address[1]}")
     signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=server.shutdown).start())
