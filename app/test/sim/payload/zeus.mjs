@@ -91,6 +91,8 @@ main{width:600px}#session{font-size:12px;color:#9fb4cc}#globe{width:120px;height
 header{position:fixed;top:0;left:0;right:0;display:flex;justify-content:flex-end;gap:8px;padding:12px}.pill{background:none;color:#c7dbe6;border:1px solid #24477a;border-radius:999px;padding:4px 11px}.project-menu{display:none}
 </style></head><body><header><nav class="project-menu" role="listbox"><button role="option"><span class="menu-item-label">Solvias</span></button><button role="option"><span class="menu-item-label">Vicat</span></button><button role="option"><span class="menu-item-label">acme</span></button><button role="option"><span class="menu-item-label">No project</span></button></nav><button class="pill project-pill"><span class="pill-text">__PROJECT__</span></button></header><main><div id="globe"></div><h1>Zeus chat</h1><p>PTY session ${process.pid}</p><p id="session">Chat __SESSION__</p><p id="mode">Mode: __EU__</p><p id="reply">How can I help?</p><textarea id="zeus-message" aria-label="Message"></textarea><button id="send">Send</button></main><script>
 ${speech}
+// Like the chat page of zeus-editor: it keeps the key of the fragment and removes the fragment from the address.
+if(location.hash)history.replaceState(null,'',location.pathname+location.search);
 let pending=false;
 // Like the chat page of zeus-editor: the app moves its loading globe to this globe (rect), then shows the page.
 window.zeusGlobe={

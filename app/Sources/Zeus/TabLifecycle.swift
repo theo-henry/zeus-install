@@ -26,6 +26,17 @@ struct TabLifecycle: Equatable {
     struct Page: Equatable {
         var url: URL
         var loaded = false
+
+        /// `url` is the address of this page. The chat page of zeus-editor keeps the key of the fragment (`#k=…`) and then
+        /// removes the fragment from its address (`history.replaceState`) before it has loaded, so the address that
+        /// loads differs from the session's chat URL only in the fragment.
+        func isPage(_ url: URL) -> Bool { Self.withoutFragment(url) == Self.withoutFragment(self.url) }
+
+        private static func withoutFragment(_ url: URL) -> URL {
+            guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+            components.fragment = nil
+            return components.url ?? url
+        }
     }
 
     enum Phase: Equatable {
@@ -138,12 +149,12 @@ struct TabLifecycle: Equatable {
             return resume ? .resuming(url) : .loading(Page(url: url))
         case let (.resuming(url), .resumed):
             return .loading(Page(url: url))
-        case let (.loading(page), .pageLoaded(url)) where page.url == url:
-            return .loading(Page(url: url, loaded: true))
-        case let (.handingOver(page), .pageLoaded(url)) where page.url == url:
-            return .handingOver(Page(url: url, loaded: true))
-        case let (.showing(page), .pageLoaded(url)) where page.url == url:
-            return .showing(Page(url: url, loaded: true))
+        case let (.loading(page), .pageLoaded(url)) where page.isPage(url):
+            return .loading(Page(url: page.url, loaded: true))
+        case let (.handingOver(page), .pageLoaded(url)) where page.isPage(url):
+            return .handingOver(Page(url: page.url, loaded: true))
+        case let (.showing(page), .pageLoaded(url)) where page.isPage(url):
+            return .showing(Page(url: page.url, loaded: true))
         case let (.loading(page), .handOverStarts):
             return .handingOver(page)
         case let (.handingOver(page), .handOverEnds):

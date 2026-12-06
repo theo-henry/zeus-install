@@ -147,6 +147,7 @@ A small native macOS app (Swift, AppKit, and SwiftUI) that starts Zeus without T
   At document start, every Zeus page gets `window.zeusApp.shortcuts = {version: 1, appActions: [<ids>]}`, so that the settings pop-up shows the app shortcuts in the app only.
   **Zeus > Settings…** (Cmd+,) calls `window.zeusApp.openSettings?.()` in the page in front; **Zeus Setup…** has no shortcut.
   In a tab that still shows its loading screen, Settings… opens when the chat page has loaded.
+  The chat page removes the key fragment (`#k=…`) of its chat URL before it has loaded, so the app compares the two addresses without their fragments.
 - **Go to the chat.** When the consultant clicks **Go to the chat** in Zeus Editor, the chat page posts `"chat-focus"` to `window.webkit.messageHandlers.zeusApp`.
   The app then shows the tab of that chat, brings its window and the app to the front, and puts the keyboard in the chat page.
 - **Show the terminal.** When Claude Code shows a first-start step that Zeus does not know, the chat page posts `"show-terminal"` to `window.webkit.messageHandlers.zeusApp`.
