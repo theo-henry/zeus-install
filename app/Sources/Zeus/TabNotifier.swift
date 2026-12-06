@@ -203,8 +203,9 @@ final class TabNotifier: NSObject, UNUserNotificationCenterDelegate {
     /// A tab has a new mark: the sound and the banner, as the settings say.
     func alert(_ alert: TabAlert, tabID: String, tabName: String) {
         guard settings.enabled else { return }
-        // The sound plays when both the Zeus setting and "Play sound for notification" of macOS are on.
-        let sound = settings.sound && macSound != .off
+        // The sound plays when both the Zeus setting and "Play sound for notification" of macOS are on. Notifications
+        // off in macOS (a denied permission) also turn the sound off; before the first permission question, it plays.
+        let sound = settings.sound && macSound != .off && permission != .denied
         let soundText = sound ? "\(settings.soundID)@\(settings.volume)" : settings.sound ? "off-in-mac" : "off"
         Trace.log("notify: alert \(alert.rawValue) tab=\(tabName) sound=\(soundText) banner=\(settings.banners ? "on" : "off")")
         if sound {

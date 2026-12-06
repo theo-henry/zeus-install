@@ -22,6 +22,7 @@ When Zeus is done in a chat tab, or a question waits for an answer, the tab gets
 - With each new mark, the app plays the sound of the settings at their volume and shows a macOS banner.
   The banner itself has no sound, so that one mark never plays two sounds; the app plays its sound also when banners are off.
   As in other Mac apps, "Play sound for notification" off in System Settings > Notifications > Zeus turns off this sound; the preview of the settings still plays.
+  "Allow notifications" off there (a denied permission) also turns off this sound; before the first permission question, the sound plays.
   The title of the banner is the tab name, its icon is the Zeus app icon, and its body is the text in the table.
   A click on the banner brings Zeus to the front and selects that tab.
 - With "Reduce motion" on in the Accessibility settings of macOS, the marks fade in instead of the spring, and the dot fades in over the ring instead of the fill.
@@ -133,6 +134,7 @@ Details:
 - When `bannerPermission` is `"denied"`, banners do not show even with `banners: true`; tell the person to allow them in System Settings.
 - `macSound` is "Play sound for notification" in System Settings > Notifications > Zeus: `"none"` while the banner permission is not granted or macOS shows no sound setting for Zeus.
   When it is `"off"`, the alerts play no sound even with `sound: true`; tell the person to turn it on in System Settings > Notifications > Zeus.
+  It is also `"none"` when `bannerPermission` is `"denied"`, and then the alerts play no sound too.
   An older app sends no `macSound`: read a missing value as `"none"`.
 
 Typical session of the Notifications settings:

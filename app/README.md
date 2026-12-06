@@ -235,6 +235,7 @@ A small native macOS app (Swift, AppKit, and SwiftUI) that starts Zeus without T
   A new user has notifications, the sound at volume 50, and banners on; macOS asks for the banner permission before the first banner.
   The app asks macOS for banners and the sound, so System Settings > Notifications > Zeus has "Play sound for notification"; the banner has no sound of its own, because the app plays the sound at the volume of the settings.
   The sound of an alert plays only when both that macOS setting and the Zeus setting are on; the preview in the settings plays also when macOS has the sound off.
+  With notifications of Zeus off in macOS (a denied permission), alerts play no sound; before the first permission question, they do.
   The settings pop-up of Zeus Editor shows them; at document start, every Zeus page gets `window.zeusApp.notify = {version: 1}`.
   [docs/notification-bridge.md](../docs/notification-bridge.md) is the contract: the messages of the page, the settings event, and the rules of the marks.
   `make-chime.py` makes the Zeus chime (`Resources/zeus-chime.wav`).

@@ -792,9 +792,20 @@ check "the logout stops every PTY" '[ "$(stops)" = 9 ]'
 # A logout quit event while a user quit still waits for a task check that the launcher does not answer (up to 2 s), and
 # zeus takes 4 s to stop: the app asks nothing, also after the check ends.
 touch "$STATE/hung-launcher-state"
-launch_app logout-event ZEUS_SIM_STOP_DELAY=4000
+# Notifications of Zeus are off in macOS (a denied banner permission): an alert plays no sound and shows no banner; the
+# preview of the settings still plays.
+launch_app logout-event ZEUS_SIM_STOP_DELAY=4000 ZEUS_APP_TEST_BANNER_PERMISSION=denied
 check "the app opens a chat" 'wait_for "page loaded: http://127.0.0.1" 30'
 rm -f "$STATE/hung-launcher-state"
+denied_pid="$(awk '$2 == "start" {pid = $1} END {print pid}' "$STATE/sessions")"
+denied_stream() { grep -q "^$denied_pid activity-stream chat$" "$STATE/sessions"; }
+check "the activity stream of the tab is open" 'waited=0; until denied_stream || [ "$waited" -ge 20 ]; do sleep 0.5; waited=$((waited + 1)); done; denied_stream'
+denied_port="$(awk -v pid="$denied_pid" '$1 == pid && $2 == "activity-port" {print $3}' "$STATE/sessions")"
+curl -fsS --max-time 5 --data '{"type":"question","data":{"id":"denied","kind":"question"}}' "http://127.0.0.1:$denied_port/activity" >/dev/null || true
+check "with the notifications of Zeus off in macOS, an alert plays no sound" \
+  'wait_for "notify: alert question tab=.* sound=off-in-mac banner=on" 5 && sleep 0.5 && [ "$(trace_count "notify: sound [a-z-]* volume=")" = 0 ] && [ "$(trace_count "notify: banner .* | ")" = 0 ]'
+act 'test-post:{"type":"notify-sound-preview","soundId":"glass","volume":70}'
+check "with the notifications of Zeus off in macOS, the preview still plays" 'wait_for "notify: sound glass volume=70" 5'
 act quit
 sleep 0.5
 logout_start=$(date +%s)
