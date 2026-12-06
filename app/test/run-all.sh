@@ -64,8 +64,9 @@ SUITES=(
   "app lifecycle|120|lifecycle"
   "setup steps|120|setup-steps"
   "install steps|120|install-steps"
-  # A release build and a debug build of the app (swift build -c release takes minutes on a busy Mac).
-  "release env|900|release-env"
+  # A release build and a debug build of the app. On a busy Mac (load average 20 to 30), the release build alone
+  # took 767 s.
+  "release env|1500|release-env"
   "plugin-scope|300|plugin-scope"
   "env-failures|300|env-failures"
   "claude update|300|claude-update"
