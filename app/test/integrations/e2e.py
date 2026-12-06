@@ -10,6 +10,7 @@ import atexit
 import json
 import os
 import re
+import select
 import shutil
 import signal
 import socket
@@ -92,9 +93,16 @@ def setup():
 
 class StandIn:
     def __init__(self):
+        errors = WORK / "standin.err"
         self.process = subprocess.Popen([sys.executable, str(TEST_DIR / "atlassian-standin.py"), "--port", "0"],
-                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-        self.url = json.loads(self.process.stdout.readline())["url"]
+                                        stdout=subprocess.PIPE, stderr=open(errors, "w"), text=True)
+        if not select.select([self.process.stdout], [], [], 30)[0]:
+            self.process.kill()
+            sys.exit(f"the Atlassian stand-in wrote no URL in 30 s; its stderr: {errors.read_text()}")
+        line = self.process.stdout.readline()
+        if not line:
+            sys.exit(f"the Atlassian stand-in stopped with exit status {self.process.wait()}; its stderr: {errors.read_text()}")
+        self.url = json.loads(line)["url"]
 
     def request(self, path, body=None):
         data = None if body is None else json.dumps(body).encode()
