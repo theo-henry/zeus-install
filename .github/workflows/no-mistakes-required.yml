@@ -10,8 +10,10 @@ permissions:
   # The action reads the live PR body and head SHA. Without this permission the check fails closed.
   pull-requests: read
 
+# One group for each PR: a newer run cancels the older runs of the same PR. The action reads the live PR body and
+# head, so the newest run always gives the correct verdict, and one push leaves one completed run.
 concurrency:
-  group: no-mistakes-required-${{ github.event.pull_request.number }}-${{ (github.event.action == 'opened' || github.event.action == 'edited') && github.run_id || 'head-change' }}
+  group: no-mistakes-required-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
@@ -23,4 +25,4 @@ jobs:
       # Pinned to the release commit, never @main. The action never checks out or runs repository code,
       # so it is safe on pull requests from forks.
       - name: Verify no-mistakes signature and pipeline attestation
-        uses: kunchenguid/no-mistakes/.github/actions/require-no-mistakes@f6441c96c352a18b9cadcaef6b6c7017e9ac3970 # v1.80.1
+        uses: kunchenguid/no-mistakes/.github/actions/require-no-mistakes@5732d1ed88a1572fa6115d6ede5d69bfec097946 # v1.106.1
