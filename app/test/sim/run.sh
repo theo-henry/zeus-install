@@ -990,12 +990,20 @@ server.serve_forever()
 PY
 python3 "$WORK/model-server.py" "$MODELS_SRV" &
 MODEL_SERVER_PID=$!
-# A busy Mac can take many seconds to start Python: wait while the server runs, until it writes its port.
-until [ -s "$MODELS_SRV/port" ] || ! kill -0 "$MODEL_SERVER_PID" 2>/dev/null; do sleep 0.1; done
-if [ ! -s "$MODELS_SRV/port" ]; then
-  echo "the model server stopped before it wrote its port" >&2
-  exit 1
-fi
+# On a busy Mac, the start of python3 can take more than 10 s. Wait for the port by the clock, up to 60 s,
+# and stop at once if the server stops.
+port_deadline=$((SECONDS + 60))
+until [ -s "$MODELS_SRV/port" ]; do
+  if ! kill -0 "$MODEL_SERVER_PID" 2>/dev/null; then
+    fail "the simulated model server stopped before it wrote its port"
+    exit 1
+  fi
+  if [ "$SECONDS" -ge "$port_deadline" ]; then
+    fail "the simulated model server wrote no port in 60 s"
+    exit 1
+  fi
+  sleep 0.1
+done
 MODEL_URL="http://127.0.0.1:$(cat "$MODELS_SRV/port")"
 # make_model <file> <first line>: a simulated model of 3 MiB.
 make_model() {
