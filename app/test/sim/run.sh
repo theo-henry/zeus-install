@@ -526,19 +526,32 @@ notify_page() {
   wait_count "notify page:" "$((count + 1))" 5 >/dev/null && grep "notify page:" "$TRACE" | tail -1 | sed 's/.*notify page: //'
 }
 notify_last() { notify_page | python3 -c 'import json,sys; page=json.load(sys.stdin); print(json.dumps(page["events"][-1], sort_keys=True))'; }
+# notify_last_has <pattern> [seconds]: the answer of the app reaches the page after the post, so read the page again
+# until its last notify event matches.
+notify_last_has() {
+  local pattern="$1" limit="${2:-5}" waited=0
+  until notify_last 2>/dev/null | grep -q -- "$pattern"; do
+    sleep 0.5
+    waited=$((waited + 1))
+    [ "$waited" -ge $((limit * 2)) ] && return 1
+  done
+  return 0
+}
 check "every Zeus page has window.zeusApp.notify" 'notify_page | grep -q "\"notify\":{\"version\":1}"'
 act 'test-post:{"type":"notify-settings"}'
 check "notify-settings answers with the defaults, the sounds, and the banner permission" \
-  'sleep 0.5 && notify_last | grep -q "\"bannerPermission\": \"granted\", \"settings\": {\"banners\": true, \"enabled\": true, \"sound\": true, \"soundId\": \"zeus-chime\", \"volume\": 50, \"when\": \"unseen\"}, \"sounds\": \[{\"id\": \"zeus-chime\", \"label\": \"Zeus chime\"}, {\"id\": \"glass\", \"label\": \"Glass\"}"'
+  'notify_last_has "\"bannerPermission\": \"granted\", \"macSound\": \"on\", \"settings\": {\"banners\": true, \"enabled\": true, \"sound\": true, \"soundId\": \"zeus-chime\", \"volume\": 50, \"when\": \"unseen\"}, \"sounds\": \[{\"id\": \"zeus-chime\", \"label\": \"Zeus chime\"}, {\"id\": \"glass\", \"label\": \"Glass\"}"'
 act 'test-post:{"type":"notify-settings-set","soundId":"tink","volume":20,"when":"always"}'
 check "notify-settings-set saves a subset of the settings" \
-  'sleep 0.5 && notify_last | grep -q "\"soundId\": \"tink\", \"volume\": 20, \"when\": \"always\"" && [ "$(defaults read "$PREFS_DOMAIN" notifySoundID)" = tink ]'
+  'notify_last_has "\"soundId\": \"tink\", \"volume\": 20, \"when\": \"always\"" && [ "$(defaults read "$PREFS_DOMAIN" notifySoundID)" = tink ]'
 act 'test-post:{"type":"notify-settings-set","volume":101,"soundId":"Basso"}'
 check "values that are not valid change nothing and the sender gets an error" \
-  'sleep 0.5 && notify_last | grep -q "\"error\": \"Not a valid value: soundId, volume.\".*\"soundId\": \"tink\", \"volume\": 20"'
+  'notify_last_has "\"error\": \"Not a valid value: soundId, volume.\".*\"soundId\": \"tink\", \"volume\": 20"'
 act 'test-post:{"type":"notify-sound-preview","soundId":"glass","volume":70}'
 check "notify-sound-preview plays the sound once at its volume" 'wait_for "notify: sound glass volume=70" 5'
 select_tab 0
+# Alerts play at most one sound per second: the alert of the banner test must not hide this sound.
+sleep 1
 activity_event '{"type":"question","data":{"id":"settings","kind":"question"}}'
 check "the alert uses the sound and the volume of the settings" 'wait_for "notify: sound tink volume=20" 5'
 select_tab 1
@@ -739,14 +752,31 @@ check "no background shell or Claude Code is left" 'wait_gone "$shell_pid $(sim_
 echo
 echo "Scenario 2: a cancelled logout, then a quit and a logout while one tab has a draft and one tab runs a turn"
 defaults write "$PREFS_DOMAIN" setupDone -bool true
-launch_app logout
+# The banner permission of Zeus 0.1.17 and earlier: banners only, so macOS shows no sound setting for Zeus.
+launch_app logout ZEUS_APP_TEST_BANNER_PERMISSION=granted ZEUS_APP_TEST_MAC_SOUND=not-supported
 check "the app opens a chat at once after the setup" 'wait_for "page loaded: http://127.0.0.1" 30'
+check "with a banner permission that has no sound setting, the app asks macOS again with the sound" \
+  '[ "$(trace_count "notify: sound permission asked")" = 1 ]'
+check "macOS then adds Play sound for notification, off" 'wait_for "notify: mac sound off" 5'
 act test-draft
 # The turn of the second tab is long, so that it is still busy when the quit checks the tabs (a 3 s turn can end
 # before the close check of a slow run reaches it).
 touch "$STATE/long-turn"
 act test-cmd-t
 check "a second tab opens" 'wait_count "state: running(" 2 20 && newest_page_loaded && sleep 1'
+# Play sound for notification is off in macOS: a question in the first tab, which is not selected, marks it and shows
+# the banner without the sound; the preview of the settings still plays.
+off_pid="$(awk '$2 == "start" {print $1}' "$STATE/sessions" | tail -2 | head -1)"
+off_stream() { grep -q "^$off_pid activity-stream chat$" "$STATE/sessions"; }
+check "the activity stream of the first tab is open" 'waited=0; until off_stream || [ "$waited" -ge 20 ]; do sleep 0.5; waited=$((waited + 1)); done; off_stream'
+off_port="$(awk -v pid="$off_pid" '$1 == pid && $2 == "activity-port" {print $3}' "$STATE/sessions")"
+curl -fsS --max-time 5 --data '{"type":"question","data":{"id":"mac-off","kind":"question"}}' "http://127.0.0.1:$off_port/activity" >/dev/null || true
+check "with the sound of macOS off, an alert shows the banner and plays no sound" \
+  'wait_for "notify: alert question tab=.* sound=off-in-mac banner=on" 5 && wait_for "notify: banner .* | Zeus has a question$" 5 && [ "$(trace_count "notify: sound [a-z-]* volume=")" = 0 ]'
+act 'test-post:{"type":"notify-settings"}'
+check "the pages get macSound off" 'notify_last_has "\"macSound\": \"off\""'
+act 'test-post:{"type":"notify-sound-preview","soundId":"glass","volume":70}'
+check "with the sound of macOS off, the preview still plays" 'wait_for "notify: sound glass volume=70" 5'
 rm -f "$STATE/long-turn"
 act test-draft
 sleep 0.3
@@ -775,9 +805,20 @@ check "the logout stops every PTY" '[ "$(stops)" = 9 ]'
 # A logout quit event while a user quit still waits for a task check that the launcher does not answer (up to 2 s), and
 # zeus takes 4 s to stop: the app asks nothing, also after the check ends.
 touch "$STATE/hung-launcher-state"
-launch_app logout-event ZEUS_SIM_STOP_DELAY=4000
+# Notifications of Zeus are off in macOS (a denied banner permission): an alert plays no sound and shows no banner; the
+# preview of the settings still plays.
+launch_app logout-event ZEUS_SIM_STOP_DELAY=4000 ZEUS_APP_TEST_BANNER_PERMISSION=denied
 check "the app opens a chat" 'wait_for "page loaded: http://127.0.0.1" 30'
 rm -f "$STATE/hung-launcher-state"
+denied_pid="$(awk '$2 == "start" {pid = $1} END {print pid}' "$STATE/sessions")"
+denied_stream() { grep -q "^$denied_pid activity-stream chat$" "$STATE/sessions"; }
+check "the activity stream of the tab is open" 'waited=0; until denied_stream || [ "$waited" -ge 20 ]; do sleep 0.5; waited=$((waited + 1)); done; denied_stream'
+denied_port="$(awk -v pid="$denied_pid" '$1 == pid && $2 == "activity-port" {print $3}' "$STATE/sessions")"
+curl -fsS --max-time 5 --data '{"type":"question","data":{"id":"denied","kind":"question"}}' "http://127.0.0.1:$denied_port/activity" >/dev/null || true
+check "with the notifications of Zeus off in macOS, an alert plays no sound" \
+  'wait_for "notify: alert question tab=.* sound=off-in-mac banner=on" 5 && sleep 0.5 && [ "$(trace_count "notify: sound [a-z-]* volume=")" = 0 ] && [ "$(trace_count "notify: banner .* | ")" = 0 ]'
+act 'test-post:{"type":"notify-sound-preview","soundId":"glass","volume":70}'
+check "with the notifications of Zeus off in macOS, the preview still plays" 'wait_for "notify: sound glass volume=70" 5'
 act quit
 sleep 0.5
 logout_start=$(date +%s)
