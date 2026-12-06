@@ -279,7 +279,8 @@ setTimeout(()=>control.listen(socketPath,()=>server.listen(0,'127.0.0.1',()=>{
  console.log(`Zeus chat: http://127.0.0.1:${server.address().port}/chat/${process.pid}#k=simulated`);
 })), startDelay);
 fs.writeFileSync(`${state}/zeus-started`,JSON.stringify({args:process.argv.slice(2),cwd:process.cwd(),app:process.env.ZEUS_APP}));
-fs.appendFileSync(`${state}/zeus-starts`,JSON.stringify({pid:process.pid,args:process.argv.slice(2),cwd:process.cwd(),run:process.env.ZEUS_APP_RUN||null})+'\n');
+fs.appendFileSync(`${state}/zeus-starts`,JSON.stringify({pid:process.pid,args:process.argv.slice(2),cwd:process.cwd(),run:process.env.ZEUS_APP_RUN||null,
+ integrations:Boolean(process.env.ZEUS_INTEGRATIONS_SOCKET)})+'\n');
 // The read block test (app/test/sim/vault.sh): a Standard session tries the EU folders, as a Claude Bash command would.
 if (!eu && fs.existsSync(`${state}/jail-probe.json`)) {
  import('node:child_process').then(({spawn}) => spawn(process.execPath, [path.join(process.env.ZEUS_SIM_PAYLOAD, 'jail-probe.mjs'),
