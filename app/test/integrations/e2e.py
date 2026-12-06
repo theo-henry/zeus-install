@@ -594,15 +594,49 @@ done = event(tab, lambda item: item.get("type") == "integration-connect-progress
              and item.get("phase") == "done", 40, since)
 check("a reconnect writes a new Keychain item after the item of another program is removed", done is not None)
 
-print("sign-out")
+print("sign-out during a reconnect")
+# The stand-in holds the browser step of a reconnect; the consultant signs out of the same connection meanwhile.
+standin.scenario(authorize="delay:6")
+since = len(page_events(tab))
+post({"type": "integration-reconnect", "connection": connection})
+press(1, "reconnect")
+need("the reconnect waits in the browser step", event(tab, lambda item: item.get("type") == "integration-connect-progress"
+     and item.get("connection") == connection and item.get("phase") == "browser", 30, since))
 request_id = post({"type": "integration-sign-out", "connection": connection})
 press(1, "sign-out")
 check("sign-out answers ok", (result(tab, request_id) or {}).get("ok"))
-check("sign-out removes the registry entry and the Keychain item", registry()["body"]["connections"] == []
+ended = event(tab, lambda item: item.get("type") == "integration-connect-progress" and item.get("connection") == connection
+              and item.get("phase") in ("done", "failed", "cancelled"), 30, since)
+check("the sign-out cancels the reconnect in progress", ended and ended["phase"] == "cancelled")
+time.sleep(8)
+standin.scenario(authorize="ok")
+check("sign-out removes the registry entry and the Keychain item, and the reconnect brings neither back",
+      registry()["body"]["connections"] == []
       and subprocess.run(["security", "find-generic-password", "-s", SERVICE, "-a", f"connection.{connection}.read", str(KEYCHAIN)],
                          capture_output=True).returncode != 0)
 check("sign-out revokes the refresh token at the provider (best effort)", wait(lambda: any(call["endpoint"] == "/revoke" for call in standin.calls()), 15))
 _, error = tool(tab, "jira_get_issue", {"connection": connection, "issue": "ALPHA-1"})
 check("a signed-out connection is no-connection", error and error["code"] == "no-connection")
+
+print("reset during a connect")
+# Two sites: a new connect waits for the choice of a site; the consultant resets the integrations meanwhile.
+since = len(page_events(tab))
+request_id = post({"type": "integration-connect", "provider": "atlassian"})
+press(1, "connect")
+attempt = ((result(tab, request_id) or {}).get("attempt")) or ""
+need("the connect waits for the choice of a site", event(tab, lambda item: item.get("type") == "integration-connect-progress"
+     and item.get("attempt") == attempt and item.get("phase") == "choose-site", 30, since))
+request_id = post({"type": "integrations-reset"})
+press(1, "reset")
+check("reset answers ok", (result(tab, request_id) or {}).get("ok"))
+post({"type": "integration-connect-site", "attempt": attempt, "cloudId": "00000000-0000-4000-8000-00000000000a"})
+ended = event(tab, lambda item: item.get("type") == "integration-connect-progress" and item.get("attempt") == attempt
+              and item.get("phase") in ("done", "failed", "cancelled"), 30, since)
+check("the reset cancels the connect in progress", ended and ended["phase"] == "cancelled")
+time.sleep(2)
+items = subprocess.run(["security", "dump-keychain", str(KEYCHAIN)], capture_output=True, text=True).stdout
+after = registry()
+check("after the reset, the registry is empty (or not yet written) and the Keychain has no connection item",
+      (after is None or after["body"]["connections"] == []) and "connection." not in items)
 
 finish()

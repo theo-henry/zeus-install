@@ -169,11 +169,16 @@ extension IntegrationBroker {
         try keys.writeSecret(secret, siteName: siteName)
         do {
             try modify { body in
+                // A sign-out of this connection or a Reset cancels the attempt before it changes the registry (on the same
+                // queue), so a sign-in that finishes later stores nothing.
+                if attempt.cancelled { throw IntegrationError("cancelled") }
                 if let index = body.connections.firstIndex(where: { $0.id == connectionID }) {
                     body.connections[index].issuer = endpoints.issuer
                     body.connections[index].grantedScopes = granted
                     if reconnect != nil { body.connections[index].revision += 1 }
                 } else {
+                    // A reconnect never brings back a connection that is gone.
+                    if reconnect != nil { throw IntegrationError("unknown-connection") }
                     let name = IntegrationText.clean(user["name"] as? String ?? user["displayName"] as? String ?? accountID)
                     body.connections.append(IntegrationConnection(
                         id: connectionID, provider: attempt.provider, displayName: "\(siteName) Jira", issuer: endpoints.issuer,
@@ -184,8 +189,10 @@ extension IntegrationBroker {
                 }
             }
         } catch {
-            // Nothing stays: the Keychain item goes back to what it was.
-            if let hadSecret { try? keys.writeSecret(hadSecret, siteName: siteName) } else { try? keys.deleteSecret(connectionID) }
+            // Nothing stays: the Keychain item goes back to what it was, or goes when the connection is gone (a sign-out or a
+            // Reset came during the sign-in).
+            let gone = attempt.cancelled || (error as? IntegrationError)?.code == "unknown-connection"
+            if let hadSecret, !gone { try? keys.writeSecret(hadSecret, siteName: siteName) } else { try? keys.deleteSecret(connectionID) }
             throw error
         }
         connections.signedIn(connectionID, tokens: tokens)
@@ -318,6 +325,8 @@ extension IntegrationBroker {
     /// Sign-out: the registry entry and the Keychain item go, the access token is forgotten, and last the refresh token is
     /// revoked (best effort). Calls in progress drop their content (check 14).
     func signOut(_ id: String) throws {
+        // A reconnect of this connection in progress stores nothing when it finishes.
+        for attempt in signIns.all where attempt.connection == id { attempt.cancel() }
         let issuer = readRegistry().1?.connection(id)?.issuer
         try modify { body in
             guard body.connection(id) != nil else { throw IntegrationError("unknown-connection") }
@@ -337,6 +346,8 @@ extension IntegrationBroker {
     /// Reset: signs out of each connection, deletes the registry and its key, and starts an empty registry. It works also
     /// when the registry is damaged.
     func reset() throws {
+        // A connect or reconnect in progress stores nothing when it finishes.
+        for attempt in signIns.all { attempt.cancel() }
         // Every connection item of the service, also those of a damaged registry.
         var ids = Set((try? keys.secretConnections()) ?? [])
         if case let (.ok, body?) = readRegistry() { ids.formUnion(body.connections.map(\.id)) }

@@ -447,7 +447,10 @@ final class IntegrationCenter {
             }
             let opened: ChatTab
             do {
-                guard let tab = try self.openTab?(tab, state) else { return }
+                guard let tab = try self.openTab?(tab, state) else {
+                    self.result(page, requestId, .failure(IntegrationError("try-again")))
+                    return
+                }
                 opened = tab
             } catch {
                 Trace.log("integrations: new tab not opened: \(error.localizedDescription)")
