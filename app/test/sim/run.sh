@@ -526,19 +526,32 @@ notify_page() {
   wait_count "notify page:" "$((count + 1))" 5 >/dev/null && grep "notify page:" "$TRACE" | tail -1 | sed 's/.*notify page: //'
 }
 notify_last() { notify_page | python3 -c 'import json,sys; page=json.load(sys.stdin); print(json.dumps(page["events"][-1], sort_keys=True))'; }
+# notify_last_has <pattern> [seconds]: the answer of the app reaches the page after the post, so read the page again
+# until its last notify event matches.
+notify_last_has() {
+  local pattern="$1" limit="${2:-5}" waited=0
+  until notify_last 2>/dev/null | grep -q -- "$pattern"; do
+    sleep 0.5
+    waited=$((waited + 1))
+    [ "$waited" -ge $((limit * 2)) ] && return 1
+  done
+  return 0
+}
 check "every Zeus page has window.zeusApp.notify" 'notify_page | grep -q "\"notify\":{\"version\":1}"'
 act 'test-post:{"type":"notify-settings"}'
 check "notify-settings answers with the defaults, the sounds, and the banner permission" \
-  'sleep 0.5 && notify_last | grep -q "\"bannerPermission\": \"granted\", \"macSound\": \"on\", \"settings\": {\"banners\": true, \"enabled\": true, \"sound\": true, \"soundId\": \"zeus-chime\", \"volume\": 50, \"when\": \"unseen\"}, \"sounds\": \[{\"id\": \"zeus-chime\", \"label\": \"Zeus chime\"}, {\"id\": \"glass\", \"label\": \"Glass\"}"'
+  'notify_last_has "\"bannerPermission\": \"granted\", \"macSound\": \"on\", \"settings\": {\"banners\": true, \"enabled\": true, \"sound\": true, \"soundId\": \"zeus-chime\", \"volume\": 50, \"when\": \"unseen\"}, \"sounds\": \[{\"id\": \"zeus-chime\", \"label\": \"Zeus chime\"}, {\"id\": \"glass\", \"label\": \"Glass\"}"'
 act 'test-post:{"type":"notify-settings-set","soundId":"tink","volume":20,"when":"always"}'
 check "notify-settings-set saves a subset of the settings" \
-  'sleep 0.5 && notify_last | grep -q "\"soundId\": \"tink\", \"volume\": 20, \"when\": \"always\"" && [ "$(defaults read "$PREFS_DOMAIN" notifySoundID)" = tink ]'
+  'notify_last_has "\"soundId\": \"tink\", \"volume\": 20, \"when\": \"always\"" && [ "$(defaults read "$PREFS_DOMAIN" notifySoundID)" = tink ]'
 act 'test-post:{"type":"notify-settings-set","volume":101,"soundId":"Basso"}'
 check "values that are not valid change nothing and the sender gets an error" \
-  'sleep 0.5 && notify_last | grep -q "\"error\": \"Not a valid value: soundId, volume.\".*\"soundId\": \"tink\", \"volume\": 20"'
+  'notify_last_has "\"error\": \"Not a valid value: soundId, volume.\".*\"soundId\": \"tink\", \"volume\": 20"'
 act 'test-post:{"type":"notify-sound-preview","soundId":"glass","volume":70}'
 check "notify-sound-preview plays the sound once at its volume" 'wait_for "notify: sound glass volume=70" 5'
 select_tab 0
+# Alerts play at most one sound per second: the alert of the banner test must not hide this sound.
+sleep 1
 activity_event '{"type":"question","data":{"id":"settings","kind":"question"}}'
 check "the alert uses the sound and the volume of the settings" 'wait_for "notify: sound tink volume=20" 5'
 select_tab 1
@@ -761,7 +774,7 @@ curl -fsS --max-time 5 --data '{"type":"question","data":{"id":"mac-off","kind":
 check "with the sound of macOS off, an alert shows the banner and plays no sound" \
   'wait_for "notify: alert question tab=.* sound=off-in-mac banner=on" 5 && wait_for "notify: banner .* | Zeus has a question$" 5 && [ "$(trace_count "notify: sound [a-z-]* volume=")" = 0 ]'
 act 'test-post:{"type":"notify-settings"}'
-check "the pages get macSound off" 'sleep 0.5 && act test-notify-page && wait_for "notify page:.*\"macSound\":\"off\"" 5'
+check "the pages get macSound off" 'notify_last_has "\"macSound\": \"off\""'
 act 'test-post:{"type":"notify-sound-preview","soundId":"glass","volume":70}'
 check "with the sound of macOS off, the preview still plays" 'wait_for "notify: sound glass volume=70" 5'
 rm -f "$STATE/long-turn"
