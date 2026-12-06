@@ -34,6 +34,27 @@ r=json.load(open(sys.argv[1]))['body']
 sys.exit(0 if ($1) else 1)" "$SANDBOX/Library/Application Support/Zeus/Integrations/registry.json" 2>/dev/null
 }
 
+# int_standin_started <seconds>: the stand-in wrote its URL. When it stops first or the time runs out, this prints its
+# exit status or the wait, and its error output, so that a CI log tells why it did not start.
+int_standin_started() {
+  local waited=0
+  until [ -s "$INT_ROOT/standin.out" ]; do
+    if ! kill -0 "$INT_STANDIN_PID" 2>/dev/null; then
+      wait "$INT_STANDIN_PID"
+      echo "    the stand-in stopped with exit status $?"
+      sed 's/^/    | /' "$INT_ROOT/standin.err"
+      return 1
+    fi
+    sleep 0.5
+    waited=$((waited + 1))
+    if [ "$waited" -ge $(($1 * 2)) ]; then
+      echo "    the stand-in wrote no URL in $1 s"
+      sed 's/^/    | /' "$INT_ROOT/standin.err"
+      return 1
+    fi
+  done
+}
+
 # int_post <json>: the chat page of the last tab posts the message.
 int_post() { act "test-post:$1"; }
 
@@ -81,9 +102,9 @@ integrations_scenario() {
   security create-keychain -p test "$INT_KEYCHAIN"
   security set-keychain-settings "$INT_KEYCHAIN"
   security unlock-keychain -p test "$INT_KEYCHAIN"
-  python3 "$INT_TEST_DIR/atlassian-standin.py" --port 0 >"$INT_ROOT/standin.out" 2>/dev/null &
+  python3 "$INT_TEST_DIR/atlassian-standin.py" --port 0 >"$INT_ROOT/standin.out" 2>"$INT_ROOT/standin.err" &
   INT_STANDIN_PID=$!
-  need "the Atlassian stand-in starts" 'wait_for_file "$INT_ROOT/standin.out" 10'
+  need "the Atlassian stand-in starts" 'int_standin_started 30'
   INT_URL="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["url"])' "$INT_ROOT/standin.out")"
 
   int_launch integrations
