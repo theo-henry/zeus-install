@@ -86,6 +86,8 @@ final class IntegrationBroker {
     private var acceptSource: DispatchSourceRead?
     private(set) var socketPath: String?
     private(set) var startFailed = false
+    /// The device and inode of the socket file that this broker bound.
+    private var boundFile: (dev: dev_t, ino: ino_t)?
     private var sessions: [BrokerSession] = []
     private var channels: [Int32: BrokerChannel] = [:]
     /// The newest launcher channel of each session.
@@ -139,20 +141,18 @@ final class IntegrationBroker {
             }
             chmod(folder, 0o700)
         }
+        if Self.answers(path) { return fail("another Zeus app owns the integrations socket") }
         unlink(path)
         let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
         guard descriptor >= 0 else { return fail("no socket") }
-        var address = sockaddr_un()
-        address.sun_family = sa_family_t(AF_UNIX)
-        let bytes = Array(path.utf8)
-        withUnsafeMutableBytes(of: &address.sun_path) { buffer in
-            buffer.copyBytes(from: bytes)
-            buffer[bytes.count] = 0
-        }
+        var address = Self.address(path)
         let bound = withUnsafePointer(to: &address) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
         }
         guard bound == 0 else { close(descriptor); return fail("bind failed (\(errno))") }
+        var info = stat()
+        guard lstat(path, &info) == 0 else { close(descriptor); return fail("the bound socket is missing") }
+        boundFile = (info.st_dev, info.st_ino)
         chmod(path, 0o600)
         guard listen(descriptor, 32) == 0 else { close(descriptor); return fail("listen failed") }
         _ = fcntl(descriptor, F_SETFL, fcntl(descriptor, F_GETFL) | O_NONBLOCK)
@@ -164,6 +164,28 @@ final class IntegrationBroker {
         acceptSource = source
         IntegrationTrace.log("broker started")
         return true
+    }
+
+    private static func address(_ path: String) -> sockaddr_un {
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        let bytes = Array(path.utf8)
+        withUnsafeMutableBytes(of: &address.sun_path) { buffer in
+            buffer.copyBytes(from: bytes)
+            buffer[bytes.count] = 0
+        }
+        return address
+    }
+
+    /// True when a process accepts connections on the socket at `path`. A stale socket file refuses them.
+    private static func answers(_ path: String) -> Bool {
+        let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard descriptor >= 0 else { return false }
+        defer { close(descriptor) }
+        var address = address(path)
+        return withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+        } == 0
     }
 
     private func fail(_ reason: String) -> Bool {
@@ -180,7 +202,11 @@ final class IntegrationBroker {
             acceptSource = nil
             if listener >= 0 { close(listener) }
             listener = -1
-            if let socketPath { unlink(socketPath) }
+            var info = stat()
+            if let socketPath, let boundFile, lstat(socketPath, &info) == 0, info.st_dev == boundFile.dev, info.st_ino == boundFile.ino {
+                unlink(socketPath)
+            }
+            boundFile = nil
         }
     }
 

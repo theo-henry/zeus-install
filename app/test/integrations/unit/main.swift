@@ -315,6 +315,14 @@ func errorCode(_ answer: [String: Any]?) -> String? { (answer?["error"] as? [Str
 func peer(_ pid: pid_t) { peerLock.lock(); nextPeers = [pid]; peerLock.unlock() }
 
 if let path = broker.socketPath {
+    let second = IntegrationBroker(config: config, keychain: MemoryIntegrationKeys(), facts: facts, runner: runner)
+    check("a second broker on the same socket path does not start", !second.start() && second.startFailed && second.socketPath == nil)
+    check("the first broker still serves while the second one runs",
+          errorCode(Client(path: path)?.request(["id": 1, "op": "list"])) == "unauthorized")
+    second.stop()
+    check("the first broker still serves after the second one stops",
+          errorCode(Client(path: path)?.request(["id": 1, "op": "list"])) == "unauthorized")
+
     let stranger = Client(path: path)!
     check("a first message other than hello is unauthorized", errorCode(stranger.request(["id": 1, "op": "list"])) == "unauthorized"
           && stranger.next() == nil)
@@ -393,6 +401,25 @@ if let path = broker.socketPath {
     check("the adapter channel of a closed launcher closes too", adapterClient.next()?["event"] as? String == "bye")
 }
 broker.stop()
+
+if let path = broker.socketPath {
+    let stale = socket(AF_UNIX, SOCK_STREAM, 0)
+    var address = sockaddr_un()
+    address.sun_family = sa_family_t(AF_UNIX)
+    let bytes = Array(path.utf8)
+    withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes); $0[bytes.count] = 0 }
+    let bound = withUnsafePointer(to: &address) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(stale, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+    }
+    close(stale)
+    check("a stale socket file stays after its process closes it", bound == 0 && FileManager.default.fileExists(atPath: path)
+          && Client(path: path) == nil)
+    let next = IntegrationBroker(config: config, keychain: MemoryIntegrationKeys(), facts: facts, runner: runner)
+    check("a broker replaces a stale socket file", next.start()
+          && errorCode(Client(path: path)?.request(["id": 1, "op": "list"])) == "unauthorized")
+    next.stop()
+    check("a broker removes its own socket file at stop", !FileManager.default.fileExists(atPath: path))
+}
 
 // MARK: Sign-in checks
 

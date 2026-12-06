@@ -33,6 +33,7 @@ The broker never takes a project, an account, a site, or a mode from a message: 
 When that path has 104 bytes or more (the `sun_path` limit), the socket is `/private/tmp/zeus-integrations-<uid>/broker.sock`; the app refuses that folder when it is a link or has another owner.
 The folder has mode 0700 and the socket has mode 0600.
 The app starts the broker at app start, before the first tab, and stops it at quit.
+When another Zeus app with the same home folder already serves the socket, the broker does not start (the page shows `broker-error` and new sessions get no socket); at quit, a broker removes the socket file only when it is still the one it bound.
 
 Each message is one JSON object per line, at most 1 MiB.
 The first message of a connection must be `hello`.

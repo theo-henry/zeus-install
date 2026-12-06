@@ -955,7 +955,7 @@ echo "Scenario 3b: Whisper dictation with a simulated model (download, fallback,
 MODELS_SRV="$WORK/model-server"
 mkdir -p "$MODELS_SRV"
 cat >"$WORK/model-server.py" <<'PY'
-import http.server, os, sys, time
+import http.server, os, socketserver, sys, time
 root = sys.argv[1]
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -976,7 +976,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 time.sleep(0.01)
     def log_message(self, *args):
         pass
-server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+class Server(http.server.ThreadingHTTPServer):
+    # HTTPServer.server_bind calls socket.getfqdn, a reverse DNS lookup that can take 30 s or more on a host with slow DNS.
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+server = Server(("127.0.0.1", 0), Handler)
 # The port file shows complete or not at all: write it beside, then rename.
 with open(os.path.join(root, "port.tmp"), "w") as f:
     f.write(str(server.server_address[1]))
