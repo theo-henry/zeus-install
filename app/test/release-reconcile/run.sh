@@ -1,9 +1,10 @@
 #!/bin/bash
 # The checks are strings that check() evaluates later, so they are in single quotes.
 # shellcheck disable=SC2016
-# Tests the scripts of the scheduled release check: .github/scripts/app-release-state.sh and
-# .github/scripts/release-reconcile.sh (decide and report). A fake gh answers from files and records the commands that
-# change something (rerun, dispatch, issues). A temporary git repo holds the commits. Nothing goes to GitHub.
+# Tests the scripts of the release check: .github/scripts/app-release-state.sh and .github/scripts/release-reconcile.sh
+# (decide and report), and the starts of .github/workflows/release-reconcile.yml. A fake gh answers from files and records
+# the commands that change something (rerun, dispatch, issues). A temporary git repo holds the commits. Nothing goes to
+# GitHub.
 #
 # Usage: app/test/release-reconcile/run.sh
 set -euo pipefail
@@ -241,6 +242,22 @@ check "the release job released: the alert issue is closed, success" 'report rel
 reset_fake
 issues "[$ALERT_ISSUE]"
 check "the release job did not release: the alert issue stays open and is updated" '! report release 500 false && grep -q "^gh issue edit 12" "$FAKE/calls" && ! grep -q "^gh issue close" "$FAKE/calls"'
+
+echo "release-reconcile.yml"
+# The starts of the workflow, read with the YAML parser of Ruby (part of macOS). YAML 1.1 reads the key "on" as true.
+WORKFLOWS="$REPO_DIR/.github/workflows"
+workflow() { # workflow <file> <Ruby expression on w, the parsed workflow, and on, its starts>
+  /usr/bin/ruby -ryaml -e 'w = YAML.load_file(ARGV[0]); on = w["on"] || w[true]; exit(eval(ARGV[1]) ? 0 : 1)' \
+    "$WORKFLOWS/$1" "$2"
+}
+check "a CI run on main that ends starts the check (workflow_run)" \
+  'workflow release-reconcile.yml "on[\"workflow_run\"] == {\"workflows\" => [\"CI\"], \"types\" => [\"completed\"], \"branches\" => [\"main\"]}"'
+check "workflow_run names the workflow of ci.yml by its name" 'workflow ci.yml "w[\"name\"] == \"CI\""'
+check "the schedule stays as a second path, and the start by hand stays" \
+  'workflow release-reconcile.yml "on[\"schedule\"] == [{\"cron\" => \"13,43 * * * *\"}] && on.key?(\"workflow_dispatch\")"'
+# A workflow_run start runs on the default branch, so the decide job runs for it as for the schedule.
+check "the decide job runs only on main" \
+  'workflow release-reconcile.yml "w[\"jobs\"][\"decide\"][\"if\"] == \"github.ref == '"'"'refs/heads/main'"'"'\""'
 
 if [ "$FAILURES" -gt 0 ]; then
   echo "$FAILURES checks failed."

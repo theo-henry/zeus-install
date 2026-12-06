@@ -327,7 +327,10 @@ If a newer commit is already on `main`, the job of the older commit does not rel
 The release job is in `.github/workflows/release-app.yml`, and only one release job runs at a time.
 
 A CI run of `main` often does not release: GitHub finds no hosted macOS runner and cancels the job, or a test fails.
-So the workflow `.github/workflows/release-reconcile.yml` checks `main` every 30 minutes (and when you start it by hand in Actions).
+So the workflow `.github/workflows/release-reconcile.yml` checks `main` each time a CI run on `main` ends.
+It also has a schedule of every 30 minutes, but GitHub starts scheduled runs late or not at all: in its first 21 hours (2026-12-05 and 2026-12-06), the schedule started only 3 of 42 runs, up to 9 hours apart.
+So the schedule is only a second path, for a merge whose CI run never ends or never starts.
+You can also start the check by hand in Actions.
 When `main` has app changes after the newest app release, it looks at the newest CI run of the `main` commit:
 
 - The tests passed, but no release was made: it runs the release job.
