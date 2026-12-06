@@ -75,7 +75,8 @@ SUITES=(
   "update upgrade|600|update|upgrade"
   # The update button of the title bar: background checks, its pop-up, and an update from it (three app cases).
   "update button|600|update|button"
-  "sim|600|sim"
+  # The main sim part took 8 to 11 minutes on a busy Mac (load average 45 to 50).
+  "sim|900|sim"
   "sim eu|600|sim|--eu"
   "sim eu simple|600|sim|--eu-simple"
   "sim vault|600|sim|--vault"

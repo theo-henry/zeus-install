@@ -808,7 +808,7 @@ touch "$STATE/hung-launcher-state"
 # Notifications of Zeus are off in macOS (a denied banner permission): an alert plays no sound and shows no banner; the
 # preview of the settings still plays.
 launch_app logout-event ZEUS_SIM_STOP_DELAY=4000 ZEUS_APP_TEST_BANNER_PERMISSION=denied
-check "the app opens a chat" 'wait_for "page loaded: http://127.0.0.1" 30'
+check "the app opens a chat" 'wait_for "page loaded: http://127.0.0.1" $PAGE_LOAD_LIMIT'
 rm -f "$STATE/hung-launcher-state"
 denied_pid="$(awk '$2 == "start" {pid = $1} END {print pid}' "$STATE/sessions")"
 denied_stream() { grep -q "^$denied_pid activity-stream chat$" "$STATE/sessions"; }
@@ -844,7 +844,7 @@ DEV_EXE="$EXE"
 EXE="$WORK/apps/Zeus.app/Contents/MacOS/Zeus"
 touch "$STATE/long-turn"
 launch_app install-quit
-check "the app opens a chat" 'wait_for "page loaded: http://127.0.0.1" 30 && sleep 1'
+check "the app opens a chat" 'wait_for "page loaded: http://127.0.0.1" $PAGE_LOAD_LIMIT && sleep 1'
 rm -f "$STATE/long-turn"
 act test-draft
 sleep 0.3
@@ -875,7 +875,7 @@ EXE="$DEV_EXE"
 echo
 echo "Scenario 3: speech to text in the chat and in Zeus Editor (simulated recognizer)"
 launch_app speech ZEUS_APP_TEST_SPEECH=1
-check "the app opens a chat" 'wait_for "page loaded: http://127.0.0.1" 30 && sleep 1'
+check "the app opens a chat" 'wait_for "page loaded: http://127.0.0.1" $PAGE_LOAD_LIMIT && sleep 1'
 # page_has <text>: the chat page (or with "editor-", the Zeus Editor page) writes its state into the trace, and it has this text.
 page_has() {
   local before
@@ -937,7 +937,7 @@ stop_app
 check "quitting the app ends it" 'grep -q "speech: cancel e2 (app quits)" "$TRACE"'
 # Apple's recognizer of this Mac: the language list and a language that no Mac knows need no permission question.
 launch_app speech-apple
-check "the app opens a chat with Apple's speech recognition" 'wait_for "page loaded: http://127.0.0.1" 30 && sleep 1'
+check "the app opens a chat with Apple's speech recognition" 'wait_for "page loaded: http://127.0.0.1" $PAGE_LOAD_LIMIT && sleep 1'
 act 'test-speech-post:{"type":"speech-languages"}'
 check "Apple's recognizer lists the languages of this Mac and a default" 'sleep 3 && page_has "\"languages  "'
 act 'test-speech-post:{"type":"speech-start","id":"a1","locale":"xx-XX"}'
@@ -1100,7 +1100,7 @@ stop_app
 # shellcheck disable=SC2046
 launch_app whisper-limit $(whisper_env v1.json) ZEUS_APP_TEST_RECORDING_LIMIT=2 ZEUS_APP_TEST_V1_DEADLINE=0.2
 check "the app loads the model on this Mac at start, without a download" 'wait_for "dictation: loaded sim-accurate-1" 60 && ! grep -q "download sim-accurate-1 starts" "$TRACE"'
-check "the chat opens" 'wait_for "page loaded: http://127.0.0.1" 30 && sleep 1'
+check "the chat opens" 'wait_for "page loaded: http://127.0.0.1" $PAGE_LOAD_LIMIT && sleep 1'
 act 'test-speech-post:{"type":"speech-start","id":"v2","locale":null}'
 wait_for "speech event: state v2 listening" 10 >/dev/null
 sleep 0.5
@@ -1153,7 +1153,7 @@ cat >"$SETTINGS" <<'JSON'
 JSON
 DEFAULT_SHORTCUTS="app.newChat=Cmd+N app.closeTab=Cmd+W app.nextTab=Ctrl+Tab app.prevTab=Ctrl+Shift+Tab app.toggleTerminal=Cmd+J"
 launch_app shortcuts
-check "the app opens a chat" 'wait_for "page loaded: http://127.0.0.1" 30 && sleep 1'
+check "the app opens a chat" 'wait_for "page loaded: http://127.0.0.1" $PAGE_LOAD_LIMIT && sleep 1'
 check "the app reads the changed shortcuts at launch" 'grep -q "shortcuts: app.newTab=Shift+Cmd+K $DEFAULT_SHORTCUTS (launch)" "$TRACE"'
 check "a reserved shortcut, a shortcut without Cmd or Ctrl, and a shortcut of two actions give the default" \
   'grep -q "app.toggleTerminal Cmd+Q is reserved" "$TRACE" && grep -q "app.closeTab Shift+K needs Cmd or Ctrl" "$TRACE" && grep -q "app.newChat Ctrl+Tab is used twice" "$TRACE"'
@@ -1233,7 +1233,7 @@ stop_app
 echo
 echo "Scenario 4b: automations (docs/automations.md) in the app"
 launch_app automations
-check "the app opens a chat" 'wait_for "page loaded: http://127.0.0.1" 30 && sleep 1'
+check "the app opens a chat" 'wait_for "page loaded: http://127.0.0.1" $PAGE_LOAD_LIMIT && sleep 1'
 # The page bridge, Run now, the run events, the banner, "Continue in a new chat",
 # and the banner click. The fake `zeus run` (payload/zeus.mjs) writes a result that needs attention.
 check "every Zeus page has window.zeusApp.automations" 'notify_page | grep -q "\"automations\":{\"version\":1}"'
@@ -1275,9 +1275,13 @@ check "the run needs attention: a banner with its summary" 'wait_for "notify: au
 check "the pages get the run-started and run-ended events" \
   'sleep 1 && automation_event type=automation-run-started automation=a-5170abcd && automation_event type=automation-run-ended state=done'
 automation_run="$(ls "$AUTOMATION_RUNS" | grep '^r-' | sort | tail -1)"
+starts_before="$(wc -l <"$STATE/zeus-starts" 2>/dev/null || echo 0)"
+# zeus_started_with_project: a zeus start after the click has --project demo-o2c. The simulated zeus (Node) writes its
+# start line only when it runs, which on a busy Mac is some seconds after the app logs the start of the chat.
+zeus_started_with_project() { tail -n "+$((starts_before + 1))" "$STATE/zeus-starts" 2>/dev/null | grep -q "\"--project\",\"demo-o2c\""; }
 act "test-post:{\"type\":\"automation-open-chat\",\"automation\":\"a-5170abcd\",\"run\":\"$automation_run\"}"
 check "Continue in a new chat starts zeus in the project of the rule" \
-  'wait_for "automations: chat .* started in demo-o2c (standard)" 10 && tail -1 "$STATE/zeus-starts" | grep -q "\"--project\",\"demo-o2c\""'
+  'wait_for "automations: chat .* started in demo-o2c (standard)" 10 && waited=0 && until zeus_started_with_project || [ "$waited" -ge 40 ]; do sleep 0.5; waited=$((waited + 1)); done && zeus_started_with_project'
 check "the new chat has the result in its message box, not sent" 'wait_for "restore: .* message box text back=true" 20'
 act test-keyboard
 check "the message box names the automation and holds the result" \
@@ -1322,7 +1326,7 @@ check "the failed EU steps stay failed in a finished setup" \
   'wait_for "setup result: ok" 5 && grep "setup states: " "$TRACE" | tail -1 | grep -q "gcloud=failed .*google-sign-in=failed"'
 shot 7b-eu-step-failed
 act setup-start
-check "Standard mode starts" 'wait_for "page loaded: http://127.0.0.1" 30 && sleep 1'
+check "Standard mode starts" 'wait_for "page loaded: http://127.0.0.1" $PAGE_LOAD_LIMIT && sleep 1'
 act test-mode:eu
 check "EU mode names the missing Google Cloud CLI" 'wait_for "mode: EU setup missing: .*the Google Cloud CLI" 10'
 act test-alert:1
