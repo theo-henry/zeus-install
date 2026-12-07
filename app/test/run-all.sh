@@ -61,7 +61,7 @@ SUITES=(
   # Builds the debug app (swift build), then runs the automation ticks against a temporary home folder.
   "automations|600|automations"
   "eu week|120|eu-week"
-  # The scripts of the scheduled release check (.github/scripts), with a fake gh.
+  # The scripts of the release check (.github/scripts), with a fake gh, and the starts of its workflow.
   "release reconcile|120|release-reconcile"
   "app lifecycle|120|lifecycle"
   "setup steps|120|setup-steps"

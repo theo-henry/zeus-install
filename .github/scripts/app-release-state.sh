@@ -1,6 +1,6 @@
 #!/bin/bash
 # Finds out if the app changed since the newest app release. The release job (.github/workflows/release-app.yml) and
-# the scheduled release check (.github/scripts/release-reconcile.sh) use it, so both decide in the same way.
+# the release check (.github/scripts/release-reconcile.sh) use it, so both decide in the same way.
 #
 # Usage: .github/scripts/app-release-state.sh   (in a checkout with the full history, at the commit to release)
 #

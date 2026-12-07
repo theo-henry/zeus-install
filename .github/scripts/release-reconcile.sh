@@ -1,7 +1,7 @@
 #!/bin/bash
 # ACTION, REASON, SHA, and SINCE come from the environment (report), not from the lower-case variables of decide.
 # shellcheck disable=SC2153
-# The scheduled release check of .github/workflows/release-reconcile.yml. It makes sure that an app change on main is
+# The release check of .github/workflows/release-reconcile.yml. It makes sure that an app change on main is
 # released also when the CI run of the merge did not release it, and it tells the maintainer when main stays ahead of
 # the newest app release.
 #

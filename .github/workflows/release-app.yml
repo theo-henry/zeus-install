@@ -1,6 +1,6 @@
 # Releases the Zeus app when app/, install.sh, or install-app.sh changed since the commit of the newest app release.
-# Two workflows call it: CI (.github/workflows/ci.yml) after the tests of a push to main pass, and the scheduled
-# release check (.github/workflows/release-reconcile.yml) when the tests of main passed but no release was made.
+# Two workflows call it: CI (.github/workflows/ci.yml) after the tests of a push to main pass, and the release
+# check (.github/workflows/release-reconcile.yml) when the tests of main passed but no release was made.
 # install.sh and install-app.sh are included because the app downloads and runs them; a change to the other part
 # of install.sh makes one extra release, which is harmless.
 name: Release the app
