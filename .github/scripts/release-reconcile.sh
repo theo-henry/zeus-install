@@ -15,7 +15,9 @@
 #   wait       The CI run of HEAD is not complete. Its release job releases when the tests pass.
 #   release    The tests of HEAD passed, but the app is not released. The workflow then runs the release job.
 #   rerun      GitHub found no runner for the tests of HEAD (the job is cancelled and has no runner). The script starts
-#              the failed and cancelled jobs of the run again, until the run has MAX_ATTEMPTS (3) attempts.
+#              the failed and cancelled jobs of the run again, until the run has MAX_ATTEMPTS (3) attempts. Only a
+#              scheduled start or a start by hand does this, so that the attempts stay about 30 minutes apart. A start
+#              by workflow_run gives wait.
 #   dispatch   HEAD has no CI run on main (GitHub lost it). The script starts CI on main by hand.
 #   blocked    The tests of HEAD failed, or GitHub found no runner in all attempts. A real test failure is never
 #              started again by this script: a person must fix it or start CI by hand.
@@ -29,6 +31,7 @@
 # Environment:
 #   GITHUB_REPOSITORY                this repo (default theo-henry/zeus-install).
 #   GH_TOKEN                         a token of this repo: actions write for decide, issues write for report.
+#   GITHUB_EVENT_NAME                the event that started the workflow: only schedule and workflow_dispatch rerun.
 #   ZEUS_RECONCILE_NOW               the current Unix time (for tests).
 #   ZEUS_RECONCILE_RUN_URL           the URL of this workflow run, for the issue text (the workflow sets it).
 set -euo pipefail
@@ -113,13 +116,16 @@ decide() {
           reason="The tests of main passed, but the app is not released (the CI run is $conclusion)."
         elif [ -n "$job_id" ] && [ "$job_conclusion" = cancelled ] &&
           { [ -z "$runner" ] || no_runner_annotation "$job_id"; }; then
-          if [ "$attempt" -lt "$MAX_ATTEMPTS" ]; then
+          if [ "$attempt" -ge "$MAX_ATTEMPTS" ]; then
+            action="blocked"
+            reason="GitHub found no runner for the tests of main in $attempt attempts. Start CI on main by hand."
+          elif [ "${GITHUB_EVENT_NAME:-}" != schedule ] && [ "${GITHUB_EVENT_NAME:-}" != workflow_dispatch ]; then
+            action="wait"
+            reason="GitHub found no runner for the tests of main (attempt $attempt). The next scheduled check starts the run again."
+          else
             gh run rerun "$id" --failed -R "$REPO"
             action="rerun"
             reason="GitHub found no runner for the tests of main (attempt $attempt). The run was started again."
-          else
-            action="blocked"
-            reason="GitHub found no runner for the tests of main in $attempt attempts. Start CI on main by hand."
           fi
         else
           action="blocked"

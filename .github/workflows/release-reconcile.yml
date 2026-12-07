@@ -8,6 +8,7 @@
 # What it does:
 # - The tests of main passed, but no release: it runs the release job (.github/workflows/release-app.yml).
 # - GitHub found no runner for the tests of main: it starts the run again, at most up to 3 attempts of the run.
+#   Only a scheduled start or a start by hand does this, not a workflow_run start.
 # - A failed test: it does not start it again.
 # - Main has had unreleased app changes for more than 2 hours: the run fails, and it opens or updates one issue
 #   "The Zeus app release is behind main". The issue closes by itself when the app is released.
@@ -15,7 +16,8 @@ name: Release reconcile
 
 on:
   # When a CI run on main ends (passed, failed, or cancelled). The run is on main, with this file from main.
-  # A rerun or a dispatch of CI by this check also ends in a new start; at most 3 attempts of a run (see below).
+  # A dispatch of CI by this check also ends in a new start. A workflow_run start does not rerun a CI run that had no
+  # runner: only the schedule and a start by hand do, so that the 3 attempts of a run stay about 30 minutes apart.
   workflow_run:
     workflows: [CI]
     types: [completed]

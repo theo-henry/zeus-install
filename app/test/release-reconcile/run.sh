@@ -42,7 +42,7 @@ EOF
 chmod +x "$FAKE/bin/gh"
 export FAKE PATH="$FAKE/bin:$PATH"
 export GITHUB_REPOSITORY="owner/zeus-install" ZEUS_RELEASE_REPO="owner/zeus"
-unset GITHUB_OUTPUT ZEUS_RELEASE_TOKEN GH_TOKEN
+unset GITHUB_OUTPUT ZEUS_RELEASE_TOKEN GH_TOKEN GITHUB_EVENT_NAME
 
 answer() { printf '%s\n' "$2" >"$FAKE/api/$(printf '%s' "$1" | tr -c 'A-Za-z0-9' '_').json"; }
 reset_fake() { rm -f "$FAKE/api/"*.json "$FAKE/calls"; touch "$FAKE/calls"; }
@@ -76,7 +76,9 @@ releases_from() { # releases_from <commit>: the newest release (and an older one
 
 at() { git -C "$GIT" checkout -q "$1"; }
 state() { (cd "$GIT" && "$SCRIPTS/app-release-state.sh" 2>/dev/null); }
-decide() { (cd "$GIT" && ZEUS_RECONCILE_NOW=1010000 "$SCRIPTS/release-reconcile.sh" decide 2>&1); }
+decide() { # decide [event]: the event that started the workflow (default schedule)
+  (cd "$GIT" && GITHUB_EVENT_NAME="${1:-schedule}" ZEUS_RECONCILE_NOW=1010000 "$SCRIPTS/release-reconcile.sh" decide 2>&1)
+}
 value() { printf '%s\n' "$OUT" | sed -n "s/^$1=//p"; }
 
 runs_of() { # runs_of <commit> <runs JSON array>
@@ -163,6 +165,20 @@ tests_job_of 7 70 cancelled "GitHub Actions 3"
 answer "repos/owner/zeus-install/check-runs/70/annotations" '[{"message":"The job was not acquired by Runner of type hosted even after multiple attempts"}]'
 OUT="$(decide)"
 check "the no-runner annotation also counts (attempt 2): the run is started again" '[ "$(value action)" = rerun ] && grep -q "gh run rerun 7" "$FAKE/calls"'
+
+reset_fake
+releases_from "$C2"
+runs_of "$C5" "[$(run 7 completed '"cancelled"' 1 push 2026-01-01T00:00:00Z)]"
+tests_job_of 7 70 cancelled ""
+OUT="$(decide workflow_run)"
+check "no runner, started by workflow_run: wait, the run is not started again" '[ "$(value action)" = wait ] && [ ! -s "$FAKE/calls" ]'
+
+reset_fake
+releases_from "$C2"
+runs_of "$C5" "[$(run 7 completed '"cancelled"' 1 push 2026-01-01T00:00:00Z)]"
+tests_job_of 7 70 cancelled ""
+OUT="$(decide workflow_dispatch)"
+check "no runner, started by hand: the run is started again" '[ "$(value action)" = rerun ] && grep -qx "gh run rerun 7 --failed -R owner/zeus-install" "$FAKE/calls"'
 
 reset_fake
 releases_from "$C2"

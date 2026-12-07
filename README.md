@@ -335,6 +335,7 @@ When `main` has app changes after the newest app release, it looks at the newest
 
 - The tests passed, but no release was made: it runs the release job.
 - GitHub found no runner for the tests (the job is cancelled and has no runner): it starts the failed and cancelled jobs of the run again, until the run has 3 attempts.
+  Only the schedule and a start by hand do this, so that the attempts stay about 30 minutes apart.
 - GitHub lost the run: it starts CI on `main`.
 - The run is not complete: it waits, and the release job of the run releases.
 - A test failed: it never starts the tests again.
