@@ -45,6 +45,14 @@ PY
   check "zeus runs with --eu --no-open in ~/Code/zeus, the workspace of Standard" \
     'wait_file_has "\"pid\":$eu_pid,\"args\":\[\"--eu\",\"--no-open\"\],\"cwd\":\"[^\"]*/Code/zeus\"" "$STATE/zeus-starts" 20'
   check "the EU chat page loads" 'wait_for "page loaded: http://127.0.0.1:[0-9]*/chat/$eu_pid" $PAGE_LOAD_LIMIT && sleep 1'
+  # Settings > Integrations (docs/integrations.md): an EU tab gets only the eu status and can change nothing, and only the
+  # Standard session gets the socket of the integrations broker.
+  act 'test-post:{"type":"integrations-status","requestId":"eu-1"}'
+  check "an EU tab gets only the eu status of Settings > Integrations" 'wait_for "integrations: status thisTab=eu" 10'
+  act 'test-post:{"type":"integration-connect","requestId":"eu-2","provider":"atlassian"}'
+  check "an EU tab can change no integration (not-in-standard-tab)" 'wait_for "integrations: result not-in-standard-tab" 10'
+  check "the EU session has no integrations socket; the Standard session has it" \
+    'grep "\"pid\":$eu_pid," "$STATE/zeus-starts" | grep -q "\"integrations\":false" && grep -v "\"--eu\"" "$STATE/zeus-starts" | grep -q "\"integrations\":true"'
   check "no Touch ID, no vault, and no vault question" \
     '! grep -q "vault: \|mode: eu vault" "$TRACE" && ! mount | grep -qF "$SANDBOX/.zeus/eu" && [ ! -e "$SANDBOX/.zeus/eu/.zeus-vault" ]'
   check "the EU tab is not refused for a missing vault" '! grep -q " no-vault" "$STATE/sessions"'

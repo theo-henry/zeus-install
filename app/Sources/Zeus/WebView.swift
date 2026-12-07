@@ -41,12 +41,14 @@ final class WebViewHandler: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
     /// `window.zeusApp.update` (the app update of the settings, see `AppUpdate`),
     /// `window.zeusApp.notify` (the notification settings, see `TabNotifier`), and
     /// `window.zeusApp.terminal = {version: 1}` (the page can post "show-terminal" to open the terminal of its tab), and
-    /// `window.zeusApp.automations = {version: 1}` (Settings > Automations, see `AutomationCenter` and docs/automations.md).
+    /// `window.zeusApp.automations = {version: 1}` (Settings > Automations, see `AutomationCenter` and docs/automations.md), and
+    /// `window.zeusApp.integrations = {version: 1}` (Settings > Integrations, see `IntegrationCenter` and docs/integrations.md).
     /// A page that replaces `window.zeusApp` (for its close check) keeps them: the property gives back
     /// the page's object with them added.
     static let pageBridgeScript: WKUserScript = {
         let info: [String: Any] = ["speech": SpeechService.pageInfo, "shortcuts": ShortcutSettings.pageInfo, "update": AppUpdate.pageInfo,
-                                   "notify": TabNotifier.pageInfo, "terminal": ["version": 1], "automations": ["version": 1]]
+                                   "notify": TabNotifier.pageInfo, "terminal": ["version": 1], "automations": ["version": 1],
+                                   "integrations": IntegrationCenter.pageInfo]
         let json = String(decoding: (try? JSONSerialization.data(withJSONObject: info, options: [.sortedKeys])) ?? Data("{}".utf8),
                           as: UTF8.self)
         return WKUserScript(source: """
@@ -271,6 +273,9 @@ private final class ScriptBridge: NSObject, WKScriptMessageHandler {
             handler?.onScriptMessage?(message.body)
             return
         }
+        // Settings > Integrations: only the main frame of a live chat tab's page (`IntegrationCenter` checks the frame, the
+        // tab, its origin, and its path); every other integration message is ignored here.
+        if IntegrationCenter.shared.handle(message.body, from: message.webView, frame: message.frameInfo) { return }
         // Other frames inside a page can come from other sites; only the page itself talks to the app.
         guard message.frameInfo.isMainFrame else { return }
         // Speech messages go to the page that sent them, also from a Zeus Editor pop-up of a closed chat tab.

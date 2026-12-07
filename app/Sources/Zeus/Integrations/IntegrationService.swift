@@ -1,0 +1,380 @@
+import Foundation
+
+// The operations of Settings > Integrations on the broker (docs/integrations.md, "Settings page bridge"): sign-in, check,
+// resources, grants, pause, rename, sign-out, and reset. The native sheets that guard each access increase are in
+// `IntegrationCenter`; these functions run after the sheet, off the main queue.
+
+extension IntegrationBroker {
+    // MARK: Registry changes
+
+    /// Reads the registry, applies `change` to the body, and writes it, on the broker queue. `registry-error` when the
+    /// registry is not `ok`.
+    @discardableResult
+    func modify(_ change: (inout RegistryBody) throws -> Void) throws -> RegistryBody {
+        try queue.sync {
+            let (state, body) = registry.read()
+            guard state == .ok, var body else { throw IntegrationError("registry-error") }
+            try change(&body)
+            return try registry.write(body)
+        }
+    }
+
+    func readRegistry() -> (IntegrationRegistryStore.State, RegistryBody?) { queue.sync { registry.read() } }
+
+    // MARK: Sign-in
+
+    /// Starts a sign-in after the connect or reconnect sheet. `progress` gets each `integration-connect-progress` event
+    /// (any queue). Returns the attempt ID at once; the sign-in runs on the work queue.
+    func signIn(provider: String, reconnect: IntegrationConnection?, progress: @escaping ([String: Any]) -> Void) -> String {
+        let attempt = SignInAttempt(provider: provider, connection: reconnect?.id)
+        if let older = signIns.start(attempt) {
+            older.cancel()
+            older.phase = "cancelled"
+            progress(event(older, phase: "cancelled"))
+        }
+        work.async { [self] in
+            let started = Date()
+            let op = reconnect == nil ? "connect" : "reconnect"
+            do {
+                let (connection, notice) = try runSignIn(attempt, reconnect: reconnect, progress: progress)
+                attempt.phase = "done"
+                progress(event(attempt, phase: "done", connection: connection, notice: notice))
+                audit.record(op: op, connection: connection, outcome: "ok", ms: Int(Date().timeIntervalSince(started) * 1000))
+            } catch {
+                let failure = (error as? IntegrationError) ?? IntegrationError("provider-error")
+                if attempt.cancelled {
+                    if attempt.phase != "cancelled" {
+                        attempt.phase = "cancelled"
+                        progress(event(attempt, phase: "cancelled"))
+                    }
+                    audit.record(op: op, connection: reconnect?.id, outcome: "cancelled")
+                } else {
+                    attempt.phase = "failed"
+                    progress(event(attempt, phase: "failed", error: failure))
+                    audit.record(op: op, connection: reconnect?.id, outcome: failure.code)
+                }
+            }
+            attempt.listener?.cancel()
+            signIns.end(attempt)
+            notifyMain()
+        }
+        return attempt.id
+    }
+
+    private func notifyMain() {
+        guard let onChange else { return }
+        DispatchQueue.main.async(execute: onChange)
+    }
+
+    func event(_ attempt: SignInAttempt, phase: String, connection: String? = nil, notice: String? = nil,
+               error: IntegrationError? = nil, sites: [[String: Any]]? = nil) -> [String: Any] {
+        var event: [String: Any] = ["type": "integration-connect-progress", "attempt": attempt.id, "provider": attempt.provider,
+                                    "connection": connection ?? attempt.connection as Any? ?? NSNull(), "phase": phase,
+                                    "notice": notice as Any? ?? NSNull(),
+                                    "error": error.map { ["code": $0.code, "message": $0.message] as [String: Any] } as Any? ?? NSNull()]
+        if let sites { event["sites"] = sites }
+        return event
+    }
+
+    /// The sign-in steps (docs/integrations.md, "Sign-in"). Returns the connection ID and the notice.
+    private func runSignIn(_ attempt: SignInAttempt, reconnect: IntegrationConnection?,
+                           progress: @escaping ([String: Any]) -> Void) throws -> (String, String?) {
+        // 2, 3: discovery and its checks.
+        let endpoints = try IntegrationOAuth.discover(resource: resource, pin: pin, http: http)
+        connections.remember(endpoints)
+        if attempt.cancelled { throw IntegrationError("cancelled") }
+        // 4, 5: the loopback listener, then the registration of this attempt.
+        let listener = try LoopbackListener()
+        attempt.listener = listener
+        let redirect = listener.redirectURI
+        let client = try IntegrationOAuth.register(endpoints, redirect: redirect, http: http)
+        // 6: the authorization URL in the system browser. The sign-in must end within 5 minutes from here.
+        let deadline = Date().addingTimeInterval(300)
+        let state = IntegrationRandom.base64url(32)
+        let pkce = PKCE.make()
+        guard let url = IntegrationOAuth.authorizationURL(endpoints, client: client, redirect: redirect, state: state, pkce: pkce,
+                                                         resource: resource.absoluteString, scopes: AtlassianBinding.readScopes)
+        else { throw IntegrationError("provider-error") }
+        if attempt.cancelled { throw IntegrationError("cancelled") }
+        progress(event(attempt, phase: "browser"))
+        if config.followBrowser {
+            // Debug builds: the app fetches the URL and follows its redirects to the listener, as a browser would.
+            work.async { URLSession.shared.dataTask(with: url).resume() }
+        } else {
+            DispatchQueue.main.async { self.config.openBrowser(url) }
+        }
+        // 7: the callback.
+        guard let query = listener.wait(until: deadline) else {
+            throw IntegrationError(attempt.cancelled ? "cancelled" : "timeout")
+        }
+        listener.cancel()
+        let code = try IntegrationOAuth.code(from: query, state: state, endpoints: endpoints)
+        attempt.phase = "exchanging"
+        progress(event(attempt, phase: "exchanging"))
+        // 8: the tokens.
+        let tokens = try IntegrationOAuth.exchange(endpoints, client: client, code: code, redirect: redirect, verifier: pkce.verifier,
+                                                   resource: resource.absoluteString, http: http)
+        guard let refresh = tokens.refresh else { throw IntegrationError("no-offline-access") }
+        let granted = tokens.scopes ?? AtlassianBinding.readScopes
+        guard AtlassianBinding.hasReadScopes(granted) else { throw IntegrationError("approval-needed") }
+        if Date() > deadline { throw IntegrationError("timeout") }
+        // 9: identity, sites, and the tool-shape check.
+        let mcp = AtlassianMCPClient(resource: resource, http: http)
+        guard AtlassianBinding.toolShapeIsValid(try mcpCall { try mcp.listTools(token: tokens.access) }) else {
+            throw IntegrationError("provider-changed")
+        }
+        guard case let .value(userValue) = try mcpCall({ try mcp.call(.userInfo, [:], token: tokens.access) }),
+              let user = userValue as? [String: Any], let accountID = user["account_id"] as? String ?? user["accountId"] as? String
+        else { throw IntegrationError("provider-error") }
+        guard case let .value(sitesValue) = try mcpCall({ try mcp.call(.resources, [:], token: tokens.access) }),
+              let siteList = sitesValue as? [Any] else { throw IntegrationError("provider-error") }
+        let sites: [[String: Any]] = siteList.compactMap { item in
+            guard let site = item as? [String: Any], let id = site["id"] as? String, let url = site["url"] as? String,
+                  url.hasPrefix("https://") else { return nil }
+            return ["cloudId": id, "name": IntegrationText.clean(site["name"] as? String ?? id), "url": IntegrationOAuth.trimmed(url)]
+        }
+        var site: [String: Any]
+        if let reconnect {
+            guard accountID == reconnect.accountID, let same = sites.first(where: { $0["cloudId"] as? String == reconnect.cloudID }) else {
+                throw IntegrationError("different-account")
+            }
+            site = same
+        } else if sites.isEmpty {
+            throw IntegrationError("no-site")
+        } else if sites.count == 1 {
+            site = sites[0]
+        } else {
+            attempt.sites = sites
+            attempt.phase = "choose-site"
+            progress(event(attempt, phase: "choose-site", sites: sites))
+            let left = deadline.timeIntervalSinceNow
+            guard left > 0, attempt.siteChosen.wait(timeout: .now() + left) == .success, !attempt.cancelled,
+                  let chosen = attempt.chosenSite, let match = sites.first(where: { $0["cloudId"] as? String == chosen })
+            else { throw IntegrationError(attempt.cancelled ? "cancelled" : "timeout") }
+            site = match
+        }
+        if attempt.cancelled { throw IntegrationError("cancelled") }
+        if Date() > deadline { throw IntegrationError("timeout") }
+        let cloudID = site["cloudId"] as! String
+        // 10: first the Keychain item, then the registry entry. A failure stores nothing.
+        let (registryState, body) = readRegistry()
+        guard registryState == .ok, let body else { throw IntegrationError("registry-error") }
+        let existing = reconnect ?? body.connections.first { $0.provider == attempt.provider && $0.accountID == accountID && $0.cloudID == cloudID }
+        let connectionID = existing?.id ?? IntegrationIDs.newConnection()
+        let secret = ConnectionSecret(connection: connectionID, provider: attempt.provider, issuer: endpoints.issuer,
+                                      resource: resource.absoluteString, clientID: client, accountID: accountID, cloudID: cloudID,
+                                      refreshToken: refresh, savedAt: IntegrationTime.string())
+        let siteName = site["name"] as? String ?? cloudID
+        let hadSecret = (try? keys.readSecret(connectionID)) ?? nil
+        try keys.writeSecret(secret, siteName: siteName)
+        do {
+            try modify { body in
+                // A sign-out of this connection or a Reset cancels the attempt before it changes the registry (on the same
+                // queue), so a sign-in that finishes later stores nothing.
+                if attempt.cancelled { throw IntegrationError("cancelled") }
+                if let index = body.connections.firstIndex(where: { $0.id == connectionID }) {
+                    body.connections[index].issuer = endpoints.issuer
+                    body.connections[index].grantedScopes = granted
+                    if reconnect != nil { body.connections[index].revision += 1 }
+                } else {
+                    // A reconnect never brings back a connection that is gone.
+                    if reconnect != nil { throw IntegrationError("unknown-connection") }
+                    let name = IntegrationText.clean(user["name"] as? String ?? user["displayName"] as? String ?? accountID)
+                    body.connections.append(IntegrationConnection(
+                        id: connectionID, provider: attempt.provider, displayName: "\(siteName) Jira", issuer: endpoints.issuer,
+                        resource: resource.absoluteString, accountID: accountID, accountName: name,
+                        accountEmail: (user["email"] as? String).map(IntegrationText.clean), cloudID: cloudID,
+                        siteURL: site["url"] as? String ?? "", siteName: siteName, grantedScopes: granted,
+                        createdAt: IntegrationTime.string()))
+                }
+            }
+        } catch {
+            // Nothing stays: the Keychain item goes back to what it was, or goes when the connection is gone (a sign-out or a
+            // Reset came during the sign-in). On the broker queue, so that a sign-out or a Reset can not come between.
+            queue.sync {
+                let (state, now) = registry.read()
+                let gone = state == .ok && now?.connection(connectionID) == nil
+                if let hadSecret, !gone { try? keys.writeSecret(hadSecret, siteName: siteName) } else { try? keys.deleteSecret(connectionID) }
+            }
+            throw error
+        }
+        connections.signedIn(connectionID, tokens: tokens)
+        connections.setState(connectionID, "idle")
+        return (connectionID, existing != nil && reconnect == nil ? "already-connected" : nil)
+    }
+
+    /// An MCP call of the sign-in: HTTP 401 is a provider error here (the token is new).
+    private func mcpCall<T>(_ body: () throws -> T) throws -> T {
+        do { return try body() } catch is AtlassianMCPClient.Unauthorized { throw IntegrationError("provider-error") }
+    }
+
+    func cancelSignIn(_ id: String) -> Bool {
+        guard let attempt = signIns.find(id) else { return false }
+        attempt.cancel()
+        return true
+    }
+
+    func chooseSite(attempt id: String, cloudID: String) -> Bool {
+        guard let attempt = signIns.find(id), attempt.phase == "choose-site",
+              attempt.sites.contains(where: { $0["cloudId"] as? String == cloudID }) else { return false }
+        attempt.chosenSite = cloudID
+        attempt.phase = "exchanging"
+        attempt.siteChosen.signal()
+        return true
+    }
+
+    // MARK: Check and resources
+
+    /// `integration-check`: refreshes the token when needed, reads the account and the sites, runs the tool-shape check,
+    /// and confirms that the account and the site did not change. During `rate-limited` it calls nothing.
+    func check(_ connection: IntegrationConnection) throws {
+        if let left = connections.rateLimitLeft(connection.id) { throw IntegrationError.rateLimited(left) }
+        do {
+            try connections.withAccess(connection) { client, token in
+                guard AtlassianBinding.toolShapeIsValid(try client.listTools(token: token)) else { throw IntegrationError("provider-changed") }
+                guard case let .value(user) = try client.call(.userInfo, [:], token: token),
+                      let account = (user as? [String: Any])?["account_id"] as? String ?? (user as? [String: Any])?["accountId"] as? String,
+                      case let .value(sites) = try client.call(.resources, [:], token: token), let list = sites as? [Any]
+                else { throw IntegrationError("provider-error") }
+                let cloudIDs = list.compactMap { ($0 as? [String: Any])?["id"] as? String }
+                guard account == connection.accountID, cloudIDs.contains(connection.cloudID) else { throw IntegrationError("needs-sign-in") }
+            }
+            connections.setState(connection.id, "ready", checked: true)
+        } catch let error as IntegrationError {
+            connections.record(connection.id, error: error)
+            throw error
+        }
+    }
+
+    /// `integration-resources`: the Jira projects that the account can see on the site, at most 500, 50 for each call.
+    func resources(_ connection: IntegrationConnection) throws -> (projects: [JiraProjectRef], truncated: Bool) {
+        if let left = connections.rateLimitLeft(connection.id) { throw IntegrationError.rateLimited(left) }
+        do {
+            let result: ([JiraProjectRef], Bool) = try connections.withAccess(connection) { client, token in
+                var projects: [JiraProjectRef] = []
+                var startAt = 0
+                while true {
+                    guard case let .value(page) = try client.call(.visibleProjects, ["cloudId": connection.cloudID, "action": "view",
+                                                                                     "startAt": startAt, "maxResults": 50], token: token),
+                          let object = page as? [String: Any] else { throw IntegrationError("provider-error") }
+                    let values = (object["values"] as? [Any] ?? []).compactMap { item -> JiraProjectRef? in
+                        guard let project = item as? [String: Any], let id = project["id"] as? String,
+                              let key = project["key"] as? String else { return nil }
+                        return JiraProjectRef(id: id, key: IntegrationText.clean(key),
+                                              name: IntegrationText.clean(project["name"] as? String ?? key))
+                    }
+                    projects += values
+                    let total = IntegrationJSON.int(object["total"])
+                    let last = IntegrationJSON.bool(object["isLast"]) ?? (values.count < 50 || (total.map { startAt + values.count >= $0 } ?? true))
+                    if last || values.isEmpty { return (projects, false) }
+                    if projects.count >= 500 { return (Array(projects.prefix(500)), true) }
+                    startAt += values.count
+                }
+            }
+            connections.setState(connection.id, "ready", checked: true)
+            return result
+        } catch let error as IntegrationError {
+            connections.record(connection.id, error: error)
+            throw error
+        }
+    }
+
+    // MARK: Grants, pause, rename, sign-out, reset
+
+    /// Sets the whole list of Jira projects of one Zeus project for one connection. `instance` is the project instance
+    /// from the policy query (needed for an increase).
+    func setGrant(connection id: String, project: String, instance: String?, jiraProjects: [JiraProjectRef]) throws {
+        try modify { body in
+            guard let index = body.connections.firstIndex(where: { $0.id == id }) else { throw IntegrationError("unknown-connection") }
+            var connection = body.connections[index]
+            let current = connection.grants.first { $0.project == project }
+            if jiraProjects.isEmpty {
+                connection.grants.removeAll { $0.project == project }
+            } else if let current, instance == nil || instance == current.instance {
+                connection.grants = connection.grants.map {
+                    $0.project == project ? IntegrationGrant(project: project, instance: current.instance, jiraProjects: jiraProjects,
+                                                             grantedAt: IntegrationTime.string()) : $0
+                }
+            } else {
+                guard let instance else { throw IntegrationError("policy-unavailable") }
+                connection.grants.removeAll { $0.project == project }
+                connection.grants.append(IntegrationGrant(project: project, instance: instance, jiraProjects: jiraProjects,
+                                                          grantedAt: IntegrationTime.string()))
+            }
+            connection.revision += 1
+            body.connections[index] = connection
+        }
+        audit.record(op: "grant", connection: id, project: project, outcome: "ok")
+    }
+
+    func setPaused(_ id: String, _ paused: Bool) throws {
+        try modify { body in
+            guard let index = body.connections.firstIndex(where: { $0.id == id }) else { throw IntegrationError("unknown-connection") }
+            guard body.connections[index].paused != paused else { return }
+            body.connections[index].paused = paused
+            body.connections[index].revision += 1
+        }
+        audit.record(op: paused ? "pause" : "resume", connection: id, outcome: "ok")
+    }
+
+    func rename(_ id: String, _ name: String) throws {
+        try modify { body in
+            guard let index = body.connections.firstIndex(where: { $0.id == id }) else { throw IntegrationError("unknown-connection") }
+            body.connections[index].displayName = name
+        }
+        audit.record(op: "rename", connection: id, outcome: "ok")
+    }
+
+    /// Sign-out: the registry entry and the Keychain item go, the access token is forgotten, and last the refresh token is
+    /// revoked (best effort). Calls in progress drop their content (check 14).
+    func signOut(_ id: String) throws {
+        // A reconnect of this connection in progress stores nothing when it finishes.
+        for attempt in signIns.all where attempt.connection == id { attempt.cancel() }
+        let issuer = readRegistry().1?.connection(id)?.issuer
+        try modify { body in
+            guard body.connection(id) != nil else { throw IntegrationError("unknown-connection") }
+            body.connections.removeAll { $0.id == id }
+        }
+        let secret = connections.remove(id)
+        audit.record(op: "sign-out", connection: id, outcome: "ok")
+        if let secret, let issuer {
+            work.async { [self] in
+                if let endpoints = try? connections.endpoints(issuer: issuer), let revocation = endpoints.revocation {
+                    IntegrationOAuth.revoke(revocation, client: secret.clientID, refreshToken: secret.refreshToken, http: http)
+                }
+            }
+        }
+    }
+
+    /// Reset: signs out of each connection, deletes the registry and its key, and starts an empty registry. It works also
+    /// when the registry is damaged.
+    func reset() throws {
+        // A connect or reconnect in progress stores nothing when it finishes.
+        for attempt in signIns.all { attempt.cancel() }
+        try queue.sync {
+            // Every connection item of the service, also those of a damaged registry.
+            var ids = Set((try? keys.secretConnections()) ?? [])
+            if case let (.ok, body?) = registry.read() { ids.formUnion(body.connections.map(\.id)) }
+            for id in ids {
+                if let secret = connections.remove(id) {
+                    work.async { [self] in
+                        if let endpoints = try? connections.endpoints(issuer: secret.issuer), let revocation = endpoints.revocation {
+                            IntegrationOAuth.revoke(revocation, client: secret.clientID, refreshToken: secret.refreshToken, http: http)
+                        }
+                    }
+                }
+            }
+            try registry.reset()
+        }
+        keys.forget()
+        connections.forgetAll()
+        audit.record(op: "reset", outcome: "ok")
+    }
+
+    /// The registry state for the page; the Keychain is asked again when it was unavailable.
+    func registryState() -> (IntegrationRegistryStore.State, RegistryBody?) {
+        let result = readRegistry()
+        if result.0 == .keychainUnavailable { keys.forget() }
+        return result
+    }
+}

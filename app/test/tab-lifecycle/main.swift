@@ -15,6 +15,9 @@ typealias Page = TabLifecycle.Page
 
 let url = URL(string: "http://127.0.0.1:4100/chat/100#k=token")!
 let other = URL(string: "http://127.0.0.1:4200/chat/200#k=token")!
+// The address that loads: the chat page of zeus-editor removes the fragment of the chat URL before it has loaded.
+let loadedAddress = URL(string: "http://127.0.0.1:4100/chat/100")!
+let otherAddress = URL(string: "http://127.0.0.1:4200/chat/200")!
 let page = Page(url: url)
 let loaded = Page(url: url, loaded: true)
 
@@ -40,6 +43,7 @@ func lifecycle(_ phase: Phase) -> TabLifecycle {
 let allPhases: [Phase] = [.starting, .resuming(url), .loading(page), .loading(loaded), .handingOver(page), .handingOver(loaded),
                           .showing(page), .showing(loaded), .failed, .signingIn, .closed]
 let allEvents: [Event] = [.chatURL(url, resume: false), .chatURL(url, resume: true), .resumed, .pageLoaded(url), .pageLoaded(other),
+                          .pageLoaded(loadedAddress), .pageLoaded(otherAddress),
                           .handOverStarts, .handOverEnds, .startFailed, .signInStarts, .signInEnds, .restart, .close]
 
 print("Legal transitions")
@@ -61,6 +65,13 @@ let legal: [Row] = [
     ("handingOver: a page that failed to load leaves the loading screen too", .handingOver(page), .handOverEnds, .showing(page)),
     ("showing: a reload of the page has loaded", .showing(loaded), .pageLoaded(url), .showing(loaded)),
     ("showing: the page of a failed load loads later", .showing(page), .pageLoaded(url), .showing(loaded)),
+    ("loading: the page has loaded at its address without the fragment", .loading(page), .pageLoaded(loadedAddress), .loading(loaded)),
+    ("handingOver: the page loads without the fragment during the hand-over", .handingOver(page), .pageLoaded(loadedAddress),
+     .handingOver(loaded)),
+    ("showing: the page loads without the fragment after the hand-over", .showing(page), .pageLoaded(loadedAddress), .showing(loaded)),
+    ("loading, loaded: the page loads again without the fragment", .loading(loaded), .pageLoaded(loadedAddress), .loading(loaded)),
+    ("handingOver, loaded: the page loads again without the fragment", .handingOver(loaded), .pageLoaded(loadedAddress), .handingOver(loaded)),
+    ("showing, loaded: a reload without the fragment has loaded", .showing(loaded), .pageLoaded(loadedAddress), .showing(loaded)),
     ("failed: the Google sign-in starts", .failed, .signInStarts, .signingIn),
     ("signingIn: the sign-in ends", .signingIn, .signInEnds, .failed),
 ]
@@ -88,6 +99,10 @@ check("\(refused) other pairs of a phase and an event are refused\(wronglyLegal.
       wronglyLegal.isEmpty && refused > 0)
 check("refused: a second chat URL while the page loads", TabLifecycle.next(.loading(page), .chatURL(other, resume: false)) == nil)
 check("refused: the page of another URL (the old page after a switch)", TabLifecycle.next(.loading(page), .pageLoaded(other)) == nil)
+check("refused: the page of another address without the fragment", TabLifecycle.next(.loading(page), .pageLoaded(otherAddress)) == nil)
+var settingsTab = lifecycle(.showing(page))
+settingsTab.apply(.pageLoaded(loadedAddress))
+check("Settings… can open once the page has loaded at its address without the fragment", settingsTab.canOpenSettings)
 check("refused: a second hand-over (the timer and chat-ready both fire)", TabLifecycle.next(.handingOver(page), .handOverStarts) == nil)
 check("refused: a hand-over before the chat page exists", TabLifecycle.next(.starting, .handOverStarts) == nil)
 check("refused: a hand-over while the session resumes", TabLifecycle.next(.resuming(url), .handOverStarts) == nil)

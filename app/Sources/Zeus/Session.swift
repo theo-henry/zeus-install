@@ -81,7 +81,8 @@ final class ZeusSession: TerminalSource {
     init(mode: ZeusMode = .standard, project: String? = nil) throws {
         self.mode = mode
         startedAt = Date()
-        let env = ShellEnvironment.make()
+        // A Standard session gets the socket of the integrations broker (docs/integrations.md); EU sessions never do.
+        let env = ShellEnvironment.make(extra: IntegrationCenter.shared.sessionEnvironment(mode: mode))
         guard FileManager.default.isExecutableFile(atPath: Paths.zeusCommand) else {
             throw NSError(domain: "Zeus", code: 1, userInfo: [NSLocalizedDescriptionKey:
                 "The zeus command is not installed (\(Paths.zeusCommand)). Run the Zeus setup."])
@@ -212,13 +213,16 @@ final class SessionManager {
             guard let self, let session else { return }
             if state == .ended { self.sessions.removeAll { $0 === session } }
             self.onChange?()
+            IntegrationCenter.shared.sessionsChanged()
         }
         onChange?()
+        IntegrationCenter.shared.sessionsChanged()
     }
 
     func remove(_ session: ZeusSession) {
         sessions.removeAll { $0 === session }
         onChange?()
+        IntegrationCenter.shared.sessionsChanged()
     }
 
     /// Stops every session and calls `completion` when they have ended, or after `timeout` seconds.

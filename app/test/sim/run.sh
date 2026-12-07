@@ -6,12 +6,12 @@
 # home folder, Claude Code, and GitHub login are not used. The test presses the app's buttons through
 # its debug test actions (active only with ZEUS_APP_TRACE) and checks the trace.
 #
-# Usage: app/test/sim/run.sh [--eu | --eu-simple | --vault | --signin | --quit] [screenshot-folder]
+# Usage: app/test/sim/run.sh [--eu | --eu-simple | --vault | --signin | --quit | --integrations] [screenshot-folder]
 # With a folder, it saves a screenshot of each app window state there (the app's windows only).
 # --eu runs only the EU mode scenario with isolation (the EU vault), --eu-simple only the simple EU scenario (no
 # isolation), --vault only the EU vault and Standard read block scenario, --signin only the Google sign-in step of
-# the setup, and --quit only the quit question whose window closes (app/test/run-all.sh runs each part with its own
-# time limit).
+# the setup, --quit only the quit question whose window closes, and --integrations only the page bridge and the native
+# sheets of Settings > Integrations (app/test/run-all.sh runs each part with its own time limit).
 
 # check runs its test, in single quotes, with eval; ShellCheck does not see the variables in it.
 # shellcheck disable=SC2016,SC2034
@@ -26,6 +26,7 @@ if [ "${1:-}" = "--eu-simple" ]; then PART=eu-simple; shift; fi
 if [ "${1:-}" = "--vault" ]; then PART=vault; shift; fi
 if [ "${1:-}" = "--signin" ]; then PART=signin; shift; fi
 if [ "${1:-}" = "--quit" ]; then PART=quit; shift; fi
+if [ "${1:-}" = "--integrations" ]; then PART=integrations; shift; fi
 SHOTS="${1:-}"
 # The simulated Mac has its own Claude Code folder in the temporary home folder. A CLAUDE_CONFIG_DIR of the shell that
 # runs the test (for example a Claude Code session) would point the simulated claude and the app at a real folder, and
@@ -105,6 +106,7 @@ cleanup() {
   [ -n "$APP_PID" ] && kill "$APP_PID" 2>/dev/null || true
   # The vault scenario: its mounted vault and its keychain go before the work folder.
   if declare -F vault_cleanup >/dev/null; then vault_cleanup; fi
+  if declare -F integrations_cleanup >/dev/null; then integrations_cleanup; fi
   [ -n "${MODEL_SERVER_PID:-}" ] && kill "$MODEL_SERVER_PID" 2>/dev/null || true
   defaults delete "$PREFS_DOMAIN" >/dev/null 2>&1 || true
   # defaults delete can leave the empty settings file of the domain.
@@ -276,6 +278,8 @@ source "$SIM_DIR/vault.sh"
 source "$SIM_DIR/signin.sh"
 # shellcheck source=app/test/sim/quit.sh
 source "$SIM_DIR/quit.sh"
+# shellcheck source=app/test/sim/integrations.sh
+source "$SIM_DIR/integrations.sh"
 if [ "$PART" != main ]; then
   case "$PART" in
     eu) eu_scenario ;;
@@ -283,6 +287,7 @@ if [ "$PART" != main ]; then
     vault) vault_scenario ;;
     signin) signin_scenario ;;
     quit) quit_scenario ;;
+    integrations) integrations_scenario ;;
   esac
   echo
   if [ "$FAILURES" -eq 0 ]; then
@@ -950,7 +955,7 @@ echo "Scenario 3b: Whisper dictation with a simulated model (download, fallback,
 MODELS_SRV="$WORK/model-server"
 mkdir -p "$MODELS_SRV"
 cat >"$WORK/model-server.py" <<'PY'
-import http.server, os, sys, time
+import http.server, os, socketserver, sys, time
 root = sys.argv[1]
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -971,15 +976,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 time.sleep(0.01)
     def log_message(self, *args):
         pass
-server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-with open(os.path.join(root, "port"), "w") as f:
+class Server(http.server.ThreadingHTTPServer):
+    # HTTPServer.server_bind calls socket.getfqdn, a reverse DNS lookup that can take 30 s or more on a host with slow DNS.
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+server = Server(("127.0.0.1", 0), Handler)
+# The port file shows complete or not at all: write it beside, then rename.
+with open(os.path.join(root, "port.tmp"), "w") as f:
     f.write(str(server.server_address[1]))
+os.replace(os.path.join(root, "port.tmp"), os.path.join(root, "port"))
 server.serve_forever()
 PY
 python3 "$WORK/model-server.py" "$MODELS_SRV" &
 MODEL_SERVER_PID=$!
-waited=0
-until [ -s "$MODELS_SRV/port" ] || [ "$waited" -ge 50 ]; do sleep 0.1; waited=$((waited + 1)); done
+# A busy Mac can take many seconds to start Python: wait while the server runs, until it writes its port.
+until [ -s "$MODELS_SRV/port" ] || ! kill -0 "$MODEL_SERVER_PID" 2>/dev/null; do sleep 0.1; done
+if [ ! -s "$MODELS_SRV/port" ]; then
+  echo "the model server stopped before it wrote its port" >&2
+  exit 1
+fi
 MODEL_URL="http://127.0.0.1:$(cat "$MODELS_SRV/port")"
 # make_model <file> <first line>: a simulated model of 3 MiB.
 make_model() {
