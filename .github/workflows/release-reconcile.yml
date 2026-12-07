@@ -1,13 +1,27 @@
-# Every 30 minutes, makes sure that the app changes on main are released, also when the CI run of a merge did not
-# release them (GitHub found no runner, or the run failed). See .github/scripts/release-reconcile.sh.
+# Makes sure that the app changes on main are released, also when the CI run of a merge did not release them (GitHub
+# found no runner, or the run failed). See .github/scripts/release-reconcile.sh.
+# When it starts:
+# - When a CI run on main ends (workflow_run). This is the main path: GitHub starts the schedule late or not at all.
+#   From 2026-12-05 15:54 to 2026-12-06 12:38 UTC, the cron "13,43 * * * *" (42 starts) gave only 3 runs, up to
+#   9 hours apart.
+# - Every 30 minutes (schedule), as a second path, for a merge whose CI run never ends or never starts.
+# What it does:
 # - The tests of main passed, but no release: it runs the release job (.github/workflows/release-app.yml).
 # - GitHub found no runner for the tests of main: it starts the run again, at most up to 3 attempts of the run.
+#   Only a scheduled start or a start by hand does this, not a workflow_run start.
 # - A failed test: it does not start it again.
 # - Main has had unreleased app changes for more than 2 hours: the run fails, and it opens or updates one issue
 #   "The Zeus app release is behind main". The issue closes by itself when the app is released.
 name: Release reconcile
 
 on:
+  # When a CI run on main ends (passed, failed, or cancelled). The run is on main, with this file from main.
+  # A dispatch of CI by this check also ends in a new start. A workflow_run start does not rerun a CI run that had no
+  # runner: only the schedule and a start by hand do, so that the 3 attempts of a run stay about 30 minutes apart.
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
   schedule:
     # Every 30 minutes, not at the full hour, when GitHub starts many scheduled runs late.
     - cron: '13,43 * * * *'

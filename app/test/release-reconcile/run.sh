@@ -1,9 +1,10 @@
 #!/bin/bash
 # The checks are strings that check() evaluates later, so they are in single quotes.
 # shellcheck disable=SC2016
-# Tests the scripts of the scheduled release check: .github/scripts/app-release-state.sh and
-# .github/scripts/release-reconcile.sh (decide and report). A fake gh answers from files and records the commands that
-# change something (rerun, dispatch, issues). A temporary git repo holds the commits. Nothing goes to GitHub.
+# Tests the scripts of the release check: .github/scripts/app-release-state.sh and .github/scripts/release-reconcile.sh
+# (decide and report), and the starts of .github/workflows/release-reconcile.yml. A fake gh answers from files and records
+# the commands that change something (rerun, dispatch, issues). A temporary git repo holds the commits. Nothing goes to
+# GitHub.
 #
 # Usage: app/test/release-reconcile/run.sh
 set -euo pipefail
@@ -41,7 +42,7 @@ EOF
 chmod +x "$FAKE/bin/gh"
 export FAKE PATH="$FAKE/bin:$PATH"
 export GITHUB_REPOSITORY="owner/zeus-install" ZEUS_RELEASE_REPO="owner/zeus"
-unset GITHUB_OUTPUT ZEUS_RELEASE_TOKEN GH_TOKEN
+unset GITHUB_OUTPUT ZEUS_RELEASE_TOKEN GH_TOKEN GITHUB_EVENT_NAME
 
 answer() { printf '%s\n' "$2" >"$FAKE/api/$(printf '%s' "$1" | tr -c 'A-Za-z0-9' '_').json"; }
 reset_fake() { rm -f "$FAKE/api/"*.json "$FAKE/calls"; touch "$FAKE/calls"; }
@@ -75,7 +76,9 @@ releases_from() { # releases_from <commit>: the newest release (and an older one
 
 at() { git -C "$GIT" checkout -q "$1"; }
 state() { (cd "$GIT" && "$SCRIPTS/app-release-state.sh" 2>/dev/null); }
-decide() { (cd "$GIT" && ZEUS_RECONCILE_NOW=1010000 "$SCRIPTS/release-reconcile.sh" decide 2>&1); }
+decide() { # decide [event]: the event that started the workflow (default schedule)
+  (cd "$GIT" && GITHUB_EVENT_NAME="${1:-schedule}" ZEUS_RECONCILE_NOW=1010000 "$SCRIPTS/release-reconcile.sh" decide 2>&1)
+}
 value() { printf '%s\n' "$OUT" | sed -n "s/^$1=//p"; }
 
 runs_of() { # runs_of <commit> <runs JSON array>
@@ -165,6 +168,20 @@ check "the no-runner annotation also counts (attempt 2): the run is started agai
 
 reset_fake
 releases_from "$C2"
+runs_of "$C5" "[$(run 7 completed '"cancelled"' 1 push 2026-01-01T00:00:00Z)]"
+tests_job_of 7 70 cancelled ""
+OUT="$(decide workflow_run)"
+check "no runner, started by workflow_run: wait, the run is not started again" '[ "$(value action)" = wait ] && [ ! -s "$FAKE/calls" ]'
+
+reset_fake
+releases_from "$C2"
+runs_of "$C5" "[$(run 7 completed '"cancelled"' 1 push 2026-01-01T00:00:00Z)]"
+tests_job_of 7 70 cancelled ""
+OUT="$(decide workflow_dispatch)"
+check "no runner, started by hand: the run is started again" '[ "$(value action)" = rerun ] && grep -qx "gh run rerun 7 --failed -R owner/zeus-install" "$FAKE/calls"'
+
+reset_fake
+releases_from "$C2"
 runs_of "$C5" "[$(run 7 completed '"cancelled"' 3 push 2026-01-01T00:00:00Z)]"
 tests_job_of 7 70 cancelled ""
 OUT="$(decide)"
@@ -241,6 +258,22 @@ check "the release job released: the alert issue is closed, success" 'report rel
 reset_fake
 issues "[$ALERT_ISSUE]"
 check "the release job did not release: the alert issue stays open and is updated" '! report release 500 false && grep -q "^gh issue edit 12" "$FAKE/calls" && ! grep -q "^gh issue close" "$FAKE/calls"'
+
+echo "release-reconcile.yml"
+# The starts of the workflow, read with the YAML parser of Ruby (part of macOS). YAML 1.1 reads the key "on" as true.
+WORKFLOWS="$REPO_DIR/.github/workflows"
+workflow() { # workflow <file> <Ruby expression on w, the parsed workflow, and on, its starts>
+  /usr/bin/ruby -ryaml -e 'w = YAML.load_file(ARGV[0]); on = w["on"] || w[true]; exit(eval(ARGV[1]) ? 0 : 1)' \
+    "$WORKFLOWS/$1" "$2"
+}
+check "a CI run on main that ends starts the check (workflow_run)" \
+  'workflow release-reconcile.yml "on[\"workflow_run\"] == {\"workflows\" => [\"CI\"], \"types\" => [\"completed\"], \"branches\" => [\"main\"]}"'
+check "workflow_run names the workflow of ci.yml by its name" 'workflow ci.yml "w[\"name\"] == \"CI\""'
+check "the schedule stays as a second path, and the start by hand stays" \
+  'workflow release-reconcile.yml "on[\"schedule\"] == [{\"cron\" => \"13,43 * * * *\"}] && on.key?(\"workflow_dispatch\")"'
+# A workflow_run start runs on the default branch, so the decide job runs for it as for the schedule.
+check "the decide job runs only on main" \
+  'workflow release-reconcile.yml "w[\"jobs\"][\"decide\"][\"if\"] == \"github.ref == '"'"'refs/heads/main'"'"'\""'
 
 if [ "$FAILURES" -gt 0 ]; then
   echo "$FAILURES checks failed."

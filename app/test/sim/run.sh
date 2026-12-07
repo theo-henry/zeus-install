@@ -990,12 +990,20 @@ server.serve_forever()
 PY
 python3 "$WORK/model-server.py" "$MODELS_SRV" &
 MODEL_SERVER_PID=$!
-# A busy Mac can take many seconds to start Python: wait while the server runs, until it writes its port.
-until [ -s "$MODELS_SRV/port" ] || ! kill -0 "$MODEL_SERVER_PID" 2>/dev/null; do sleep 0.1; done
-if [ ! -s "$MODELS_SRV/port" ]; then
-  echo "the model server stopped before it wrote its port" >&2
-  exit 1
-fi
+# On a busy Mac, the start of python3 can take more than 10 s. Wait for the port by the clock, up to 60 s,
+# and stop at once if the server stops.
+port_deadline=$((SECONDS + 60))
+until [ -s "$MODELS_SRV/port" ]; do
+  if ! kill -0 "$MODEL_SERVER_PID" 2>/dev/null; then
+    fail "the simulated model server stopped before it wrote its port"
+    exit 1
+  fi
+  if [ "$SECONDS" -ge "$port_deadline" ]; then
+    fail "the simulated model server wrote no port in 60 s"
+    exit 1
+  fi
+  sleep 0.1
+done
 MODEL_URL="http://127.0.0.1:$(cat "$MODELS_SRV/port")"
 # make_model <file> <first line>: a simulated model of 3 MiB.
 make_model() {
@@ -1291,13 +1299,13 @@ check "the run needs attention: a banner with its summary" 'wait_for "notify: au
 check "the pages get the run-started and run-ended events" \
   'sleep 1 && automation_event type=automation-run-started automation=a-5170abcd && automation_event type=automation-run-ended state=done'
 automation_run="$(ls "$AUTOMATION_RUNS" | grep '^r-' | sort | tail -1)"
-starts_before="$(wc -l <"$STATE/zeus-starts" 2>/dev/null || echo 0)"
-# zeus_started_with_project: a zeus start after the click has --project demo-o2c. The simulated zeus (Node) writes its
-# start line only when it runs, which on a busy Mac is some seconds after the app logs the start of the chat.
-zeus_started_with_project() { tail -n "+$((starts_before + 1))" "$STATE/zeus-starts" 2>/dev/null | grep -q "\"--project\",\"demo-o2c\""; }
 act "test-post:{\"type\":\"automation-open-chat\",\"automation\":\"a-5170abcd\",\"run\":\"$automation_run\"}"
+# The app writes the trace line when it starts the process; the simulated zeus writes zeus-starts only after node
+# starts, which can take seconds on a busy Mac. So wait for the zeus-starts line of that process.
 check "Continue in a new chat starts zeus in the project of the rule" \
-  'wait_for "automations: chat .* started in demo-o2c (standard)" 10 && waited=0 && until zeus_started_with_project || [ "$waited" -ge 40 ]; do sleep 0.5; waited=$((waited + 1)); done && zeus_started_with_project'
+  'wait_for "automations: chat .* started in demo-o2c (standard)" 10 &&
+  chat_pid="$(grep -o "automations: chat [0-9]* started in demo-o2c" "$TRACE" | tail -1 | awk "{print \$3}")" &&
+  wait_file_has "\"pid\":$chat_pid,\"args\":\[[^]]*\"--project\",\"demo-o2c\"" "$STATE/zeus-starts" 20'
 check "the new chat has the result in its message box, not sent" 'wait_for "restore: .* message box text back=true" 20'
 act test-keyboard
 check "the message box names the automation and holds the result" \

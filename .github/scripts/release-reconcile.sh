@@ -1,7 +1,7 @@
 #!/bin/bash
 # ACTION, REASON, SHA, and SINCE come from the environment (report), not from the lower-case variables of decide.
 # shellcheck disable=SC2153
-# The scheduled release check of .github/workflows/release-reconcile.yml. It makes sure that an app change on main is
+# The release check of .github/workflows/release-reconcile.yml. It makes sure that an app change on main is
 # released also when the CI run of the merge did not release it, and it tells the maintainer when main stays ahead of
 # the newest app release.
 #
@@ -15,7 +15,9 @@
 #   wait       The CI run of HEAD is not complete. Its release job releases when the tests pass.
 #   release    The tests of HEAD passed, but the app is not released. The workflow then runs the release job.
 #   rerun      GitHub found no runner for the tests of HEAD (the job is cancelled and has no runner). The script starts
-#              the failed and cancelled jobs of the run again, until the run has MAX_ATTEMPTS (3) attempts.
+#              the failed and cancelled jobs of the run again, until the run has MAX_ATTEMPTS (3) attempts. Only a
+#              scheduled start or a start by hand does this, so that the attempts stay about 30 minutes apart. A start
+#              by workflow_run gives wait.
 #   dispatch   HEAD has no CI run on main (GitHub lost it). The script starts CI on main by hand.
 #   blocked    The tests of HEAD failed, or GitHub found no runner in all attempts. A real test failure is never
 #              started again by this script: a person must fix it or start CI by hand.
@@ -29,6 +31,7 @@
 # Environment:
 #   GITHUB_REPOSITORY                this repo (default theo-henry/zeus-install).
 #   GH_TOKEN                         a token of this repo: actions write for decide, issues write for report.
+#   GITHUB_EVENT_NAME                the event that started the workflow: only schedule and workflow_dispatch rerun.
 #   ZEUS_RECONCILE_NOW               the current Unix time (for tests).
 #   ZEUS_RECONCILE_RUN_URL           the URL of this workflow run, for the issue text (the workflow sets it).
 set -euo pipefail
@@ -113,13 +116,16 @@ decide() {
           reason="The tests of main passed, but the app is not released (the CI run is $conclusion)."
         elif [ -n "$job_id" ] && [ "$job_conclusion" = cancelled ] &&
           { [ -z "$runner" ] || no_runner_annotation "$job_id"; }; then
-          if [ "$attempt" -lt "$MAX_ATTEMPTS" ]; then
+          if [ "$attempt" -ge "$MAX_ATTEMPTS" ]; then
+            action="blocked"
+            reason="GitHub found no runner for the tests of main in $attempt attempts. Start CI on main by hand."
+          elif [ "${GITHUB_EVENT_NAME:-}" != schedule ] && [ "${GITHUB_EVENT_NAME:-}" != workflow_dispatch ]; then
+            action="wait"
+            reason="GitHub found no runner for the tests of main (attempt $attempt). The next scheduled check starts the run again."
+          else
             gh run rerun "$id" --failed -R "$REPO"
             action="rerun"
             reason="GitHub found no runner for the tests of main (attempt $attempt). The run was started again."
-          else
-            action="blocked"
-            reason="GitHub found no runner for the tests of main in $attempt attempts. Start CI on main by hand."
           fi
         else
           action="blocked"
@@ -156,7 +162,7 @@ The installed Zeus apps do not get these changes until a release is made.
 - State: $REASON
 - Checked: $(utc "$NOW")${ZEUS_RECONCILE_RUN_URL:+ by $ZEUS_RECONCILE_RUN_URL}
 
-The workflow "Release reconcile" (.github/workflows/release-reconcile.yml) checks every 30 minutes.
+The workflow "Release reconcile" (.github/workflows/release-reconcile.yml) checks each time a CI run on main ends, and also on a schedule.
 It releases when the tests of main passed, and starts the tests again when GitHub found no runner for them.
 It does not start a failed test again: fix the test, or start CI on main by hand (Actions > CI > Run workflow).
 This issue closes by itself when the app is released.

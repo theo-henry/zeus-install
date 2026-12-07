@@ -477,16 +477,17 @@ It tests the EU cost and the EU week (`Sources/Zeus/EUCost.swift`) without app c
 the bar level and fill from 0 to 130 % of the limit with the rounding of the euro amount, the pop-up lines (only the used days, the days left on Monday, Friday, and Sunday, and in a week with a time change),
 the week after its end, the newest week of all tabs, and the last good euro rate.
 
-## Test the scheduled release check
+## Test the release check
 
 ```bash
 app/test/release-reconcile/run.sh
 ```
 
-It tests the scripts of the scheduled release check (`.github/scripts/app-release-state.sh` and `.github/scripts/release-reconcile.sh`) with a fake `gh` and a temporary git repo: nothing goes to GitHub.
+It tests the scripts of the release check (`.github/scripts/app-release-state.sh` and `.github/scripts/release-reconcile.sh`) with a fake `gh` and a temporary git repo: nothing goes to GitHub.
 It checks which commit the newest app release has (not drafts or pre-releases), when main has app changes after it, and since when.
-It checks each action of `decide`: no release needed, wait for a CI run in progress, release after passed tests, start the run again when GitHub found no runner (at most 3 attempts), start CI when GitHub lost the run, and never start a failed test again.
+It checks each action of `decide`: no release needed, wait for a CI run in progress, release after passed tests, start the run again when GitHub found no runner (at most 3 attempts, and only on a scheduled start or a start by hand), start CI when GitHub lost the run, and never start a failed test again.
 It checks that `report` alerts only after 2 hours, opens one alert issue or updates the open one, fails the run, and closes the issue when the app is released.
+It checks the starts of `.github/workflows/release-reconcile.yml`: the end of a CI run on main (`workflow_run`), the schedule as a second path, and the start by hand.
 
 ## Test the releases and the self-update
 
