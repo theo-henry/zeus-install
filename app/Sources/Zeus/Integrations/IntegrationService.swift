@@ -190,9 +190,12 @@ extension IntegrationBroker {
             }
         } catch {
             // Nothing stays: the Keychain item goes back to what it was, or goes when the connection is gone (a sign-out or a
-            // Reset came during the sign-in).
-            let gone = attempt.cancelled || (error as? IntegrationError)?.code == "unknown-connection"
-            if let hadSecret, !gone { try? keys.writeSecret(hadSecret, siteName: siteName) } else { try? keys.deleteSecret(connectionID) }
+            // Reset came during the sign-in). On the broker queue, so that a sign-out or a Reset can not come between.
+            queue.sync {
+                let (state, now) = registry.read()
+                let gone = state == .ok && now?.connection(connectionID) == nil
+                if let hadSecret, !gone { try? keys.writeSecret(hadSecret, siteName: siteName) } else { try? keys.deleteSecret(connectionID) }
+            }
             throw error
         }
         connections.signedIn(connectionID, tokens: tokens)
@@ -348,19 +351,21 @@ extension IntegrationBroker {
     func reset() throws {
         // A connect or reconnect in progress stores nothing when it finishes.
         for attempt in signIns.all { attempt.cancel() }
-        // Every connection item of the service, also those of a damaged registry.
-        var ids = Set((try? keys.secretConnections()) ?? [])
-        if case let (.ok, body?) = readRegistry() { ids.formUnion(body.connections.map(\.id)) }
-        for id in ids {
-            if let secret = connections.remove(id) {
-                work.async { [self] in
-                    if let endpoints = try? connections.endpoints(issuer: secret.issuer), let revocation = endpoints.revocation {
-                        IntegrationOAuth.revoke(revocation, client: secret.clientID, refreshToken: secret.refreshToken, http: http)
+        try queue.sync {
+            // Every connection item of the service, also those of a damaged registry.
+            var ids = Set((try? keys.secretConnections()) ?? [])
+            if case let (.ok, body?) = registry.read() { ids.formUnion(body.connections.map(\.id)) }
+            for id in ids {
+                if let secret = connections.remove(id) {
+                    work.async { [self] in
+                        if let endpoints = try? connections.endpoints(issuer: secret.issuer), let revocation = endpoints.revocation {
+                            IntegrationOAuth.revoke(revocation, client: secret.clientID, refreshToken: secret.refreshToken, http: http)
+                        }
                     }
                 }
             }
+            try registry.reset()
         }
-        try queue.sync { try registry.reset() }
         keys.forget()
         connections.forgetAll()
         audit.record(op: "reset", outcome: "ok")

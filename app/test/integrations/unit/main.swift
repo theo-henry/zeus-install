@@ -675,6 +675,75 @@ check("statusCategory mapping", AtlassianBinding.statusCategory(["statusCategory
       && AtlassianBinding.statusCategory(["statusCategory": ["key": "indeterminate"]]) == "in-progress"
       && AtlassianBinding.statusCategory(["statusCategory": ["key": "other"]]) == "unknown")
 
+// MARK: Cancel during the registry change of a reconnect
+
+print("cancel during a reconnect")
+// The stand-in plays Atlassian. The Cancel comes after the last cancel check of the sign-in, while it writes the new
+// Keychain item: the connection is still in the registry, so its Keychain item must stay.
+final class CancelOnWrite: RegistryKeyStore, ConnectionSecretStore {
+    let inner = MemoryIntegrationKeys()
+    var onWrite: ((ConnectionSecret) -> Void)?
+    func readRegistryKey() throws -> RegistryKeyItem? { try inner.readRegistryKey() }
+    func writeRegistryKey(_ item: RegistryKeyItem) throws { try inner.writeRegistryKey(item) }
+    func deleteRegistryKey() throws { try inner.deleteRegistryKey() }
+    func secretConnections() throws -> [String] { try inner.secretConnections() }
+    func readSecret(_ connection: String) throws -> ConnectionSecret? { try inner.readSecret(connection) }
+    func writeSecret(_ secret: ConnectionSecret, siteName: String) throws {
+        try inner.writeSecret(secret, siteName: siteName)
+        onWrite?(secret)
+    }
+    func deleteSecret(_ connection: String) throws { try inner.deleteSecret(connection) }
+}
+let standinScript = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+    .appendingPathComponent("atlassian-standin.py").path
+let standin = Process()
+standin.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+standin.arguments = ["python3", standinScript, "--port", "0"]
+let standinOut = Pipe()
+standin.standardOutput = standinOut
+try standin.run()
+let standinLine = String(decoding: standinOut.fileHandleForReading.availableData, as: UTF8.self)
+let standinURL = ((try? JSONSerialization.jsonObject(with: Data(standinLine.utf8))) as? [String: Any])?["url"] as? String ?? ""
+let signInKeys = CancelOnWrite()
+try FileManager.default.createDirectory(atPath: work + "/signin", withIntermediateDirectories: true)
+let signInBroker = IntegrationBroker(
+    config: IntegrationConfig(folder: work + "/signin", workspace: work, commandEnvironment: { [:] }, euProfileFile: { nil },
+                              appVersion: "test", testAtlassianURL: URL(string: standinURL), testProviders: ["atlassian"],
+                              followBrowser: true, isProtected: { _ in false }, openBrowser: { _ in }),
+    keychain: signInKeys, runner: runner)
+func runSignIn(reconnect: IntegrationConnection?) -> [String: Any] {
+    let ended = DispatchSemaphore(value: 0)
+    var last: [String: Any] = [:]
+    _ = signInBroker.signIn(provider: "atlassian", reconnect: reconnect) { event in
+        if let phase = event["phase"] as? String, ["done", "failed", "cancelled"].contains(phase) {
+            last = event
+            ended.signal()
+        }
+    }
+    _ = ended.wait(timeout: .now() + 60)
+    return last
+}
+let connected = runSignIn(reconnect: nil)
+let connectedID = connected["connection"] as? String ?? ""
+check("a connect against the stand-in is done (\(connected["phase"] ?? "no end"), \(connected["error"] ?? ""))",
+      connected["phase"] as? String == "done")
+let before = signInKeys.inner.secrets[connectedID]
+if let entry = signInBroker.readRegistry().1?.connection(connectedID) {
+    signInKeys.onWrite = { secret in
+        guard secret.connection == connectedID, secret.refreshToken != before?.refreshToken else { return }
+        for attempt in signInBroker.signIns.all { _ = signInBroker.cancelSignIn(attempt.id) }
+    }
+    let ended = runSignIn(reconnect: entry)
+    signInKeys.onWrite = nil
+    check("a Cancel during the registry change cancels the reconnect", ended["phase"] as? String == "cancelled")
+    check("the connection stays in the registry", signInBroker.readRegistry().1?.connection(connectedID) != nil)
+    check("the Keychain item of the connection stays as it was",
+          before != nil && signInKeys.inner.secrets[connectedID]?.refreshToken == before?.refreshToken)
+} else {
+    check("the connection is in the registry after the connect", false)
+}
+standin.terminate()
+
 // MARK: Error mapping
 
 print("error mapping")
