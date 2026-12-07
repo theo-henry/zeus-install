@@ -228,6 +228,8 @@ final class LoopbackListener {
     init() throws {
         let descriptor = socket(AF_INET, SOCK_STREAM, 0)
         guard descriptor >= 0 else { throw IntegrationError("provider-error") }
+        // Close on exec: a chat process that the app starts must not keep the sign-in callback socket.
+        _ = fcntl(descriptor, F_SETFD, fcntl(descriptor, F_GETFD) | FD_CLOEXEC)
         var on: Int32 = 1
         setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
         var address = sockaddr_in()

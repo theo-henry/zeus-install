@@ -306,6 +306,11 @@ need("the adapter of the tab connects", wait_trace(rf"adapter of session {tab1} 
 socket_path = INT / "broker.sock"
 check("the socket is in the Integrations folder with mode 0600 (folder 0700)", socket_path.is_socket()
       and oct(socket_path.stat().st_mode & 0o777) == "0o600" and oct(INT.stat().st_mode & 0o777) == "0o700")
+# Only the app may hold the listening socket: a launcher that kept it could accept the connections of other sessions,
+# and after an app crash it would keep the socket alive, so that the next app start finds "another Zeus app". lsof names
+# the socket path only for the listening socket and the app's accepted ends; the launcher's own client end has none.
+launcher_sockets = subprocess.run(["lsof", "-a", "-U", "-p", tab1], capture_output=True, text=True).stdout
+check("the launcher does not hold the broker's listening socket", str(socket_path) not in launcher_sockets)
 check("the launcher got the capability of the test provider", json.loads((STATE / f"capabilities-{tab1}").read_text()) == {"jira.read": 1})
 launcher_log = (STATE / "launcher.log").read_text()
 check("the Standard session got the socket variables", f'{tab1} start {{"eu":false,"socket":true' in launcher_log)
