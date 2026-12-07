@@ -156,7 +156,7 @@ The installed Zeus apps do not get these changes until a release is made.
 - State: $REASON
 - Checked: $(utc "$NOW")${ZEUS_RECONCILE_RUN_URL:+ by $ZEUS_RECONCILE_RUN_URL}
 
-The workflow "Release reconcile" (.github/workflows/release-reconcile.yml) checks every 30 minutes.
+The workflow "Release reconcile" (.github/workflows/release-reconcile.yml) checks each time a CI run on main ends, and also on a schedule.
 It releases when the tests of main passed, and starts the tests again when GitHub found no runner for them.
 It does not start a failed test again: fix the test, or start CI on main by hand (Actions > CI > Run workflow).
 This issue closes by itself when the app is released.
