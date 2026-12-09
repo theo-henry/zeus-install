@@ -39,6 +39,7 @@ SCENARIO_DEFAULTS = {
     "ignoreProjectFilter": False,
     "projectsAnswer": "ok",
     "envelope": False,
+    "spacesPaged": False,
 }
 
 USERS = {
@@ -526,6 +527,13 @@ class Handler(BaseHTTPRequestHandler):
             return None
         if name == "executeRead":
             if arguments.get("name") == "listConfluenceSpaces":
+                if state.scenario["spacesPaged"]:
+                    # One space for each page, so that a client that reads a single page misses the second.
+                    start = int((arguments.get("inputs") or {}).get("cursor") or 0)
+                    page = {"results": SPACES[start:start + 1]}
+                    if start + 1 < len(SPACES):
+                        page["next"] = str(start + 1)
+                    return envelope(page)
                 return envelope({"results": SPACES})
             if arguments.get("name") != "listJiraProjects":
                 return None

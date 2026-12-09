@@ -318,22 +318,36 @@ extension IntegrationBroker {
     func confluenceSpaces(_ connection: IntegrationConnection) throws -> (spaces: [ConfluenceSpaceRef], truncated: Bool) {
         if let left = connections.rateLimitLeft(connection.id) { throw IntegrationError.rateLimited(left) }
         do {
-            let result: ([ConfluenceSpaceRef], Bool) = try connections.withAccess(connection) { client, token in
-                let answer = try client.call(.listSpaces, ["cloudId": connection.cloudID, "inputs": ["limit": 50]], token: token)
-                guard case let .value(value) = answer else { throw IntegrationError("provider-error") }
-                let object = value as? [String: Any] ?? [:]
-                guard let list = (value as? [Any]) ?? (object["results"] as? [Any]) ?? (object["spaces"] as? [Any]) else {
-                    IntegrationTrace.log("space list answer: \(IntegrationTrace.shape(answer))")
-                    throw IntegrationError("provider-error")
+            let result: ([ConfluenceSpaceRef], Bool) = try connections.withAccess(connection, confluence: true) { client, token in
+                var spaces: [ConfluenceSpaceRef] = []
+                var cursor: String?
+                // At most 500 spaces, 50 for each call, as for Jira projects.
+                while true {
+                    var inputs: [String: Any] = ["limit": 50]
+                    if let cursor { inputs["cursor"] = cursor }
+                    let answer = try client.call(.listSpaces, ["cloudId": connection.cloudID, "inputs": inputs], token: token)
+                    guard case let .value(value) = answer else { throw IntegrationError("provider-error") }
+                    let object = value as? [String: Any] ?? [:]
+                    guard let list = (value as? [Any]) ?? (object["results"] as? [Any]) ?? (object["spaces"] as? [Any]) else {
+                        IntegrationTrace.log("space list answer: \(IntegrationTrace.shape(answer))")
+                        throw IntegrationError("provider-error")
+                    }
+                    let page = list.compactMap { item -> ConfluenceSpaceRef? in
+                        guard let entry = item as? [String: Any], let id = entry["id"] as? String,
+                              let key = entry["key"] as? String, !id.isEmpty, !key.isEmpty else { return nil }
+                        return ConfluenceSpaceRef(id: id, key: IntegrationText.clean(key),
+                                                  name: IntegrationText.clean(entry["name"] as? String ?? key))
+                    }
+                    guard list.isEmpty || !page.isEmpty else { throw IntegrationError("provider-error") }
+                    spaces += page
+                    let next = object["next"] as? String ?? object["nextCursor"] as? String
+                    guard let next, !next.isEmpty, next != cursor, !list.isEmpty else {
+                        // Without a cursor a full page cannot be told from the last one: say more may exist.
+                        return (spaces, list.count >= 50 || next != nil)
+                    }
+                    if spaces.count >= 500 { return (Array(spaces.prefix(500)), true) }
+                    cursor = next
                 }
-                let spaces = list.compactMap { item -> ConfluenceSpaceRef? in
-                    guard let entry = item as? [String: Any], let id = entry["id"] as? String,
-                          let key = entry["key"] as? String, !id.isEmpty, !key.isEmpty else { return nil }
-                    return ConfluenceSpaceRef(id: id, key: IntegrationText.clean(key),
-                                              name: IntegrationText.clean(entry["name"] as? String ?? key))
-                }
-                guard list.isEmpty || !spaces.isEmpty else { throw IntegrationError("provider-error") }
-                return (Array(spaces.prefix(50)), list.count >= 50 || object["next"] != nil)
             }
             connections.setState(connection.id, "ready", checked: true)
             return result

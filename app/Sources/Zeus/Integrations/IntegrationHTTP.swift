@@ -299,7 +299,7 @@ final class AtlassianMCPClient {
     }
 
     func confluencePage(cloudID: String, page: String, token: String, cancel: HTTPCancel? = nil) throws -> ToolResult {
-        let selector = page.allSatisfy(\.isNumber) ? "contentId" : "contentUrl"
+        let selector = page.allSatisfy { $0.isASCII && $0.isNumber } ? "contentId" : "contentUrl"
         return try call(.getPage, ["cloudId": cloudID, selector: page, "detail": "full", "content_format": "markdown"],
                         token: token, cancel: cancel)
     }
@@ -327,8 +327,7 @@ final class AtlassianMCPClient {
               cancel: HTTPCancel? = nil) throws -> ToolResult {
         try ensureInitialized(token: token, timeout: timeout, cancel: cancel)
         var arguments = arguments
-        if operation == .listProjects { arguments["name"] = AtlassianBinding.listProjectsTool }
-        if operation == .listSpaces { arguments["name"] = operation.rawValue }
+        if operation.isDeferred { arguments["name"] = operation.rawValue }
         let result = try rpc("tools/call", params: ["name": operation.wireName, "arguments": arguments], token: token,
                              timeout: timeout, cancel: cancel) ?? [:]
         if IntegrationJSON.bool(result["isError"]) == true { return .toolError }

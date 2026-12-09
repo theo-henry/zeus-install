@@ -8,16 +8,18 @@ import Foundation
 enum AtlassianOperation: String, CaseIterable {
     case userInfo = "atlassianUserInfo"
     case resources = "getAccessibleAtlassianResources"
-    /// v2 keeps `listJiraProjects` out of the primary tool list: it runs through the `executeRead` wire tool, and the
-    /// client sets the inner tool name itself, so no other deferred read can be sent.
-    case listProjects = "executeRead"
     case getIssue = "getJiraIssue"
     case search = "searchJiraIssuesUsingJql"
-    case listSpaces = "listConfluenceSpaces"
     case getPage = "getConfluenceContent"
     case searchPages = "searchConfluence"
+    /// v2 keeps these two reads out of the primary tool list: they run through the `executeRead` wire tool, and the
+    /// client sets the inner tool name (the raw value) itself, so no other deferred read can be sent.
+    case listProjects = "listJiraProjects"
+    case listSpaces = "listConfluenceSpaces"
 
-    var wireName: String { self == .listSpaces ? "executeRead" : rawValue }
+    var isDeferred: Bool { self == .listProjects || self == .listSpaces }
+    var wireName: String { isDeferred ? "executeRead" : rawValue }
+    var isConfluence: Bool { self == .getPage || self == .searchPages || self == .listSpaces }
 
     /// The arguments that the binding sends.
     var arguments: [String] {
@@ -35,8 +37,10 @@ enum AtlassianOperation: String, CaseIterable {
 enum AtlassianBinding {
     static let resource = "https://mcp.atlassian.com/v2/mcp"
     /// The MCP server requires `read:me` and `read:account` for user info and sites, in addition to the product scopes.
-    static let readScopes = ["read:jira:agent-interface", "search:jira:agent-interface", "read:confluence:agent-interface",
-                             "search:confluence:agent-interface", "read:me", "read:account", "offline_access"]
+    static let jiraScopes = ["read:jira:agent-interface", "search:jira:agent-interface", "read:me", "read:account", "offline_access"]
+    static let confluenceScopes = ["read:confluence:agent-interface", "search:confluence:agent-interface"]
+    /// What a sign-in asks for. A connection made without the Confluence scopes keeps working for Jira and shows that it needs one Reconnect for Confluence.
+    static let readScopes = jiraScopes + confluenceScopes
     /// The site list of `getAccessibleAtlassianResources`: v2 answers `{"resources": [...]}` (seen live); a bare list is accepted too.
     static func siteList(_ value: Any) -> [Any]? {
         if let list = value as? [Any] { return list }
@@ -53,8 +57,6 @@ enum AtlassianBinding {
         guard let object = value as? [String: Any] else { return nil }
         return object["values"] as? [Any] ?? object["projects"] as? [Any]
     }
-    /// The only deferred read tool that `executeRead` runs.
-    static let listProjectsTool = "listJiraProjects"
     /// The authorization server hosts of a release build. Checked against the real endpoint before release.
     static let pinnedHosts = ["mcp.atlassian.com", "auth.atlassian.com", "cf.mcp.atlassian.com"]
 
@@ -70,14 +72,16 @@ enum AtlassianBinding {
     static let tools: [String: String] = ["jira_get_issue": "jira.read", "jira_search": "jira.read"]
 
     /// The token grants each read scope of the binding (it can grant more: "Read only in Zeus").
-    static func hasReadScopes(_ granted: [String]) -> Bool { readScopes.allSatisfy(granted.contains) }
+    static func hasReadScopes(_ granted: [String]) -> Bool { jiraScopes.allSatisfy(granted.contains) }
+    static func hasConfluenceScopes(_ granted: [String]) -> Bool { confluenceScopes.allSatisfy(granted.contains) }
 
     // MARK: Tool-shape check
 
     /// `tools/list` has the operations, and each input schema has each argument that the binding sends and
-    /// requires no other argument.
-    static func toolShapeIsValid(_ tools: [[String: Any]]) -> Bool {
-        for operation in AtlassianOperation.allCases {
+    /// requires no other argument. Jira reads need only the Jira operations; Confluence is checked when asked.
+    static func toolShapeIsValid(_ tools: [[String: Any]], confluence: Bool = false) -> Bool {
+        let wanted = AtlassianOperation.allCases.filter { confluence || !$0.isConfluence }
+        for operation in wanted {
             guard let tool = tools.first(where: { $0["name"] as? String == operation.wireName }) else { return false }
             let schema = tool["inputSchema"] as? [String: Any] ?? [:]
             let properties = schema["properties"] as? [String: Any] ?? [:]
@@ -168,6 +172,19 @@ enum AtlassianBinding {
         }
     }
 
+    /// `updatedSince` is a real calendar date in UTC.
+    private static func checkDate(_ updated: String?) throws {
+        guard let updated else { return }
+        let parser = DateFormatter()
+        parser.locale = Locale(identifier: "en_US_POSIX")
+        parser.timeZone = TimeZone(secondsFromGMT: 0)
+        parser.dateFormat = "yyyy-MM-dd"
+        parser.isLenient = false
+        guard let date = parser.date(from: updated), parser.string(from: date) == updated else {
+            throw IntegrationError.invalid("updatedSince", "is not a date")
+        }
+    }
+
     static func issueRequest(_ arguments: [String: Any]) throws -> IssueRequest {
         try checkKeys(arguments, allowed: ["connection", "issue", "comments"])
         let connection = try string(arguments, "connection", pattern: connectionPattern, max: 18, required: true)!
@@ -193,16 +210,7 @@ enum AtlassianBinding {
             assignee = value
         }
         let updated = try string(arguments, "updatedSince", pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", max: 10, required: false)
-        if let updated {
-            let parser = DateFormatter()
-            parser.locale = Locale(identifier: "en_US_POSIX")
-            parser.timeZone = TimeZone(identifier: "UTC")
-            parser.dateFormat = "yyyy-MM-dd"
-            parser.isLenient = false
-            guard let date = parser.date(from: updated), parser.string(from: date) == updated else {
-                throw IntegrationError.invalid("updatedSince", "is not a date")
-            }
-        }
+        try checkDate(updated)
         let maxResults = try integer(arguments, "maxResults", min: 1, max: 20, default: 10)
         return SearchRequest(connection: connection, jiraProject: project?.uppercased(), text: text, status: status,
                              statusCategory: category, issueType: types, assignee: assignee, updatedSince: updated,
@@ -226,7 +234,7 @@ enum AtlassianBinding {
         try checkKeys(arguments, allowed: ["connection", "page"])
         return try ConfluencePageRequest(
             connection: string(arguments, "connection", pattern: connectionPattern, max: 18, required: true)!,
-            page: string(arguments, "page", max: 2000, required: true)!)
+            page: string(arguments, "page", pattern: "^[0-9]{1,20}$|^https://", max: 2000, required: true)!)
     }
 
     static func confluenceSearchRequest(_ arguments: [String: Any]) throws -> ConfluenceSearchRequest {
@@ -235,18 +243,33 @@ enum AtlassianBinding {
         let text = try string(arguments, "text", max: 200, required: true)!
         let space = try string(arguments, "space", pattern: "^[A-Za-z0-9~_.-]{1,255}$", max: 255, required: false)
         let updated = try string(arguments, "updatedSince", pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", max: 10, required: false)
-        if let updated {
-            let parser = DateFormatter()
-            parser.locale = Locale(identifier: "en_US_POSIX")
-            parser.timeZone = TimeZone(secondsFromGMT: 0)
-            parser.dateFormat = "yyyy-MM-dd"
-            parser.isLenient = false
-            guard let date = parser.date(from: updated), parser.string(from: date) == updated else {
-                throw IntegrationError.invalid("updatedSince", "is not a date")
-            }
-        }
+        try checkDate(updated)
         return try ConfluenceSearchRequest(connection: connection, text: text, space: space, updatedSince: updated,
                                            maxResults: integer(arguments, "maxResults", min: 1, max: 20, default: 10))
+    }
+
+    /// A page link must be on the connection's site and in a granted space before any call; an id is checked on the result.
+    static func precheck(_ request: ConfluencePageRequest, grant: IntegrationGrant, siteURL: String) throws {
+        if request.page.allSatisfy({ $0.isASCII && $0.isNumber }) { return }
+        guard let link = URLComponents(string: request.page), link.scheme == "https",
+              let site = URLComponents(string: siteURL), link.host?.lowercased() == site.host?.lowercased(), link.port == nil
+        else { throw IntegrationError.invalid("page", "must be a page ID or a link on the connected site") }
+        let parts = link.path.split(separator: "/").map(String.init)
+        guard parts.count >= 3, parts[0] == "wiki", parts[1] == "spaces",
+              grant.confluenceSpaces.contains(where: { $0.key.lowercased() == parts[2].lowercased() })
+        else { throw IntegrationError("out-of-grant") }
+    }
+
+    /// The Confluence spaces of a grant that the search may read; `out-of-grant` without a provider call.
+    static func precheck(_ request: ConfluenceSearchRequest, grant: IntegrationGrant) throws -> [ConfluenceSpaceRef] {
+        if let key = request.space {
+            guard let space = grant.confluenceSpaces.first(where: { $0.key.lowercased() == key.lowercased() }) else {
+                throw IntegrationError("out-of-grant")
+            }
+            return [space]
+        }
+        guard !grant.confluenceSpaces.isEmpty else { throw IntegrationError("out-of-grant") }
+        return grant.confluenceSpaces
     }
 
     static func confluenceCQL(_ request: ConfluenceSearchRequest, spaces: [ConfluenceSpaceRef]) -> String {

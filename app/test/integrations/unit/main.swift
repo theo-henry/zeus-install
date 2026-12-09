@@ -623,10 +623,14 @@ var tools: [[String: Any]] = [
     ["name": "getConfluenceContent", "inputSchema": schema(["cloudId", "contentId", "contentUrl", "detail", "content_format"], required: ["cloudId"])],
     ["name": "searchConfluence", "inputSchema": schema(["cloudId", "cql", "limit", "cursor"], required: ["cloudId", "cql"])],
 ]
-check("the Jira and Confluence tools pass the shape check", AtlassianBinding.toolShapeIsValid(tools))
+check("the Jira and Confluence tools pass both shape checks", AtlassianBinding.toolShapeIsValid(tools) && AtlassianBinding.toolShapeIsValid(tools, confluence: true))
 var missingConfluence = tools
 missingConfluence.removeLast()
-check("the approved Confluence binding refuses a missing search tool", !AtlassianBinding.toolShapeIsValid(missingConfluence))
+check("a missing Confluence search tool fails the Confluence shape check only, so Jira keeps working",
+      !AtlassianBinding.toolShapeIsValid(missingConfluence, confluence: true) && AtlassianBinding.toolShapeIsValid(missingConfluence))
+check("a Jira connection without the Confluence scopes still has its Jira scopes",
+      AtlassianBinding.hasReadScopes(AtlassianBinding.jiraScopes) && !AtlassianBinding.hasConfluenceScopes(AtlassianBinding.jiraScopes)
+      && AtlassianBinding.hasConfluenceScopes(AtlassianBinding.readScopes))
 var missing = tools
 missing.remove(at: 3)
 var v1 = tools
@@ -645,6 +649,37 @@ let confluenceQuery = try AtlassianBinding.confluenceSearchRequest([
 check("the approved Confluence search quotes every value after the space filter",
       AtlassianBinding.confluenceCQL(confluenceQuery, spaces: [space]) ==
       "space in (\"OPS\") AND text ~ \"invoice \\\"urgent\\\"\" AND lastmodified >= \"2026-11-01\" ORDER BY lastmodified DESC")
+let opsSpace = ConfluenceSpaceRef(id: "65538", key: "OPS", name: "Operations")
+let teamSpace = ConfluenceSpaceRef(id: "65539", key: "TEAM", name: "Team")
+let spacesGrant = IntegrationGrant(project: "acme", instance: "p-0000000000000001", jiraProjects: [], confluenceSpaces: [opsSpace, teamSpace], grantedAt: "")
+let searchAll = try AtlassianBinding.confluenceSearchRequest(["connection": "c-0123456789abcdef", "text": "invoice"])
+let searchTeam = try AtlassianBinding.confluenceSearchRequest(["connection": "c-0123456789abcdef", "text": "invoice", "space": "team"])
+let searchOther = try AtlassianBinding.confluenceSearchRequest(["connection": "c-0123456789abcdef", "text": "invoice", "space": "HR"])
+check("a Confluence search without a space reads every granted space",
+      (try? AtlassianBinding.precheck(searchAll, grant: spacesGrant)) == [opsSpace, teamSpace])
+check("a Confluence search of one granted space reads only it, whatever the case of the key",
+      (try? AtlassianBinding.precheck(searchTeam, grant: spacesGrant)) == [teamSpace]
+      && AtlassianBinding.confluenceCQL(searchTeam, spaces: [teamSpace]).hasPrefix("space in (\"TEAM\") AND "))
+check("a Confluence search of a space outside the grant is out-of-grant", throwsCode("out-of-grant") {
+    _ = try AtlassianBinding.precheck(searchOther, grant: spacesGrant)
+})
+check("a Confluence search with no granted space is out-of-grant", throwsCode("out-of-grant") {
+    _ = try AtlassianBinding.precheck(searchAll, grant: grantA)
+})
+func pagePrecheck(_ page: String) throws {
+    try AtlassianBinding.precheck(AtlassianBinding.confluencePageRequest(["connection": "c-0123456789abcdef", "page": page]),
+                                  grant: spacesGrant, siteURL: "https://alpha.standin.test")
+}
+check("a page ID passes the page pre-check", (try? pagePrecheck("123456")) != nil)
+check("a page link of a granted space on the site passes", (try? pagePrecheck("https://alpha.standin.test/wiki/spaces/OPS/pages/123456/Handbook")) != nil)
+check("a page link on another site is invalid-arguments", throwsCode("invalid-arguments") {
+    try pagePrecheck("https://other.standin.test/wiki/spaces/OPS/pages/123456/Handbook")
+})
+check("a page link of an unshared space is out-of-grant", throwsCode("out-of-grant") {
+    try pagePrecheck("https://alpha.standin.test/wiki/spaces/HR/pages/123456/Handbook")
+})
+check("a page that is neither an ASCII ID nor a link is invalid-arguments", throwsCode("invalid-arguments") { try pagePrecheck("١٢٣٤٥٦") }
+      && throwsCode("invalid-arguments") { try pagePrecheck("123456/../../x") })
 check("the model cannot pass CQL to Confluence search", throwsCode("invalid-arguments") {
     _ = try AtlassianBinding.confluenceSearchRequest(["connection": "c-0123456789abcdef", "text": "invoice", "cql": "space = OPS"])
 })
@@ -816,12 +851,28 @@ let connectedID = connected["connection"] as? String ?? ""
 check("a connect against the stand-in is done (\(connected["phase"] ?? "no end"), \(connected["error"] ?? ""))",
       connected["phase"] as? String == "done")
 let before = signInKeys.inner.secrets[connectedID]
+func setStandinScenario(_ change: [String: Any]) {
+    var request = URLRequest(url: URL(string: standinURL + "/_standin/scenario")!)
+    request.httpMethod = "POST"
+    request.httpBody = try? JSONSerialization.data(withJSONObject: change)
+    let done = DispatchSemaphore(value: 0)
+    URLSession.shared.dataTask(with: request) { _, _, _ in done.signal() }.resume()
+    _ = done.wait(timeout: .now() + 10)
+}
 if let entry = signInBroker.readRegistry().1?.connection(connectedID) {
     let listed = try? signInBroker.confluenceSpaces(entry)
-    let pageAnswer = try? signInBroker.connections.withAccess(entry) { client, token in
+    setStandinScenario(["spacesPaged": true])
+    let pagedList = try? signInBroker.confluenceSpaces(entry)
+    setStandinScenario(["spacesPaged": false])
+    check("the space list reads every page of the provider", pagedList?.spaces.map(\.key) == ["OPS", "TEAM"] && pagedList?.truncated == false)
+    var oldConnection = entry
+    oldConnection.grantedScopes = AtlassianBinding.jiraScopes
+    check("a connection without the Confluence scopes needs a Reconnect for spaces", throwsCode("approval-needed") { _ = try signInBroker.confluenceSpaces(oldConnection) })
+    check("the same connection still lists its Jira projects", (try? signInBroker.resources(oldConnection)) != nil)
+    let pageAnswer = try? signInBroker.connections.withAccess(entry, confluence: true) { client, token in
         try client.confluencePage(cloudID: entry.cloudID, page: "123456", token: token)
     }
-    let searchAnswer = try? signInBroker.connections.withAccess(entry) { client, token in
+    let searchAnswer = try? signInBroker.connections.withAccess(entry, confluence: true) { client, token in
         try client.confluenceSearch(cloudID: entry.cloudID,
                                     cql: "space in (\"OPS\") AND text ~ \"invoice\" ORDER BY lastmodified DESC",
                                     limit: 10, token: token)
