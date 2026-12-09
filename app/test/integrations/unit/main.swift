@@ -471,8 +471,9 @@ endpointsIss = try! IntegrationOAuth.endpoints(metadata: issRequired, server: se
 check("a missing iss is refused when the server sends it", throwsCode("provider-error") {
     _ = try IntegrationOAuth.code(from: ["state": "s1", "code": "c1"], state: "s1", endpoints: endpointsIss)
 })
-check("a missing read scope is refused", !AtlassianBinding.hasReadScopes(["read:jira-work", "offline_access"])
-      && AtlassianBinding.hasReadScopes(AtlassianBinding.readScopes + ["write:jira-work"]))
+check("a missing read scope is refused", !AtlassianBinding.hasReadScopes(["read:jira:agent-interface", "offline_access"])
+      && AtlassianBinding.hasReadScopes(AtlassianBinding.readScopes + ["write:jira-work"])
+      && !AtlassianBinding.hasReadScopes(["read:jira-work", "read:jira-user", "offline_access"]))
 let redirect = HTTPAnswer(status: 302, headers: ["location": "https://evil.example"], body: Data())
 check("a 3xx answer to a token request is refused", throwsCode("provider-error") { _ = try IntegrationOAuth.tokens(redirect) })
 check("a 3xx answer of the provider is provider-error", ProviderHTTP.error(redirect)?.code == "provider-error")
@@ -553,13 +554,16 @@ func schema(_ properties: [String], required: [String]) -> [String: Any] {
 var tools: [[String: Any]] = [
     ["name": "atlassianUserInfo", "inputSchema": schema([], required: [])],
     ["name": "getAccessibleAtlassianResources", "inputSchema": schema([], required: [])],
-    ["name": "getVisibleJiraProjects", "inputSchema": schema(["cloudId", "action", "startAt", "maxResults"], required: ["cloudId"])],
+    ["name": "executeRead", "inputSchema": schema(["cloudId", "name", "inputs"], required: ["name"])],
     ["name": "getJiraIssue", "inputSchema": schema(["cloudId", "issueIdOrKey", "fields"], required: ["cloudId", "issueIdOrKey"])],
     ["name": "searchJiraIssuesUsingJql", "inputSchema": schema(["cloudId", "jql", "fields", "maxResults"], required: ["cloudId", "jql"])],
 ]
 check("the five tools pass the shape check", AtlassianBinding.toolShapeIsValid(tools))
 var missing = tools
 missing.remove(at: 3)
+var v1 = tools
+v1[2] = ["name": "getVisibleJiraProjects", "inputSchema": schema(["cloudId", "action", "startAt", "maxResults"], required: ["cloudId"])]
+check("the v1 project tool in place of executeRead fails the shape check", !AtlassianBinding.toolShapeIsValid(v1))
 check("a missing tool fails the shape check", !AtlassianBinding.toolShapeIsValid(missing))
 var extra = tools
 extra[3] = ["name": "getJiraIssue", "inputSchema": schema(["cloudId", "issueIdOrKey", "fields", "expand"], required: ["cloudId", "expand"])]

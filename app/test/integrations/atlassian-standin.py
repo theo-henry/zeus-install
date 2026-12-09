@@ -24,7 +24,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlparse
 
-READ_SCOPES = "read:jira-work read:jira-user offline_access"
+READ_SCOPES = "read:jira:agent-interface search:jira:agent-interface offline_access"
 SCENARIO_DEFAULTS = {
     "user": "a",
     "authorize": "ok",
@@ -53,7 +53,7 @@ PROJECTS = {
 }
 VISIBLE = {"acct-a": {"10001", "10002"}, "acct-b": {"10003"}}
 
-READ_TOOLS = ["atlassianUserInfo", "getAccessibleAtlassianResources", "getVisibleJiraProjects", "getJiraIssue",
+READ_TOOLS = ["atlassianUserInfo", "getAccessibleAtlassianResources", "executeRead", "getJiraIssue",
               "searchJiraIssuesUsingJql"]
 WRITE_TOOLS = ["addCommentToJiraIssue", "editJiraIssue", "createJiraIssue", "transitionJiraIssue", "search", "fetch"]
 
@@ -117,8 +117,8 @@ def tool_schemas(shape):
     tools = [
         {"name": "atlassianUserInfo", "inputSchema": schema({}, [])},
         {"name": "getAccessibleAtlassianResources", "inputSchema": schema({}, [])},
-        {"name": "getVisibleJiraProjects", "inputSchema": schema(
-            {"cloudId": "string", "action": "string", "startAt": "number", "maxResults": "number", "searchString": "string"}, ["cloudId"])},
+        {"name": "executeRead", "inputSchema": schema(
+            {"cloudId": "string", "name": "string", "inputs": "object", "responseFields": "array", "view": "string"}, ["name"])},
         {"name": "getJiraIssue", "inputSchema": schema(
             {"cloudId": "string", "issueIdOrKey": "string", "fields": "array", "expand": "string"},
             ["cloudId", "issueIdOrKey"] + (["expand"] if shape == "extra-required-arg" else []))},
@@ -502,9 +502,12 @@ class Handler(BaseHTTPRequestHandler):
                 return [dict(site, scopes=READ_SCOPES.split()) for site in state.sites()]
         if arguments.get("cloudId") not in [site["id"] for site in SITES.values()]:
             return None
-        if name == "getVisibleJiraProjects":
+        if name == "executeRead":
+            if arguments.get("name") != "listJiraProjects":
+                return None
+            inputs = arguments.get("inputs") or {}
             values = [PROJECTS[pid] for pid in sorted(visible)]
-            start, count = int(arguments.get("startAt", 0)), int(arguments.get("maxResults", 50))
+            start, count = int(inputs.get("startAt", 0)), int(inputs.get("maxResults", 50))
             page = values[start:start + count]
             return {"values": page, "startAt": start, "maxResults": count, "total": len(values), "isLast": start + count >= len(values)}
         if name == "getJiraIssue":

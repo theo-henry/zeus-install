@@ -8,7 +8,8 @@ import Foundation
 enum AtlassianOperation: String, CaseIterable {
     case userInfo = "atlassianUserInfo"
     case resources = "getAccessibleAtlassianResources"
-    case visibleProjects = "getVisibleJiraProjects"
+    /// v2 keeps `listJiraProjects` out of the primary tool list: it runs through `executeRead` with that name.
+    case executeRead = "executeRead"
     case getIssue = "getJiraIssue"
     case search = "searchJiraIssuesUsingJql"
 
@@ -16,7 +17,7 @@ enum AtlassianOperation: String, CaseIterable {
     var arguments: [String] {
         switch self {
         case .userInfo, .resources: return []
-        case .visibleProjects: return ["cloudId", "action", "startAt", "maxResults"]
+        case .executeRead: return ["cloudId", "name", "inputs"]
         case .getIssue: return ["cloudId", "issueIdOrKey", "fields"]
         case .search: return ["cloudId", "jql", "fields", "maxResults"]
         }
@@ -25,9 +26,10 @@ enum AtlassianOperation: String, CaseIterable {
 
 enum AtlassianBinding {
     static let resource = "https://mcp.atlassian.com/v2/mcp"
-    /// The read scopes that the sign-in asks for. Apolix IT confirms them against the real endpoint before release
-    /// (docs/integrations.md, "Provider release gate").
-    static let readScopes = ["read:jira-work", "read:jira-user", "offline_access"]
+    /// The read scopes that the sign-in asks for: the v2 agent-interface scopes that the authorization server lists.
+    static let readScopes = ["read:jira:agent-interface", "search:jira:agent-interface", "offline_access"]
+    /// The deferred read tool that `executeRead` runs for the project list; nothing else goes through `executeRead`.
+    static let listProjectsTool = "listJiraProjects"
     /// The authorization server hosts of a release build. Checked against the real endpoint before release.
     static let pinnedHosts = ["mcp.atlassian.com", "auth.atlassian.com", "cf.mcp.atlassian.com"]
 

@@ -254,8 +254,8 @@ extension IntegrationBroker {
                 var projects: [JiraProjectRef] = []
                 var startAt = 0
                 while true {
-                    guard case let .value(page) = try client.call(.visibleProjects, ["cloudId": connection.cloudID, "action": "view",
-                                                                                     "startAt": startAt, "maxResults": 50], token: token),
+                    guard case let .value(page) = try client.call(.executeRead, ["cloudId": connection.cloudID, "name": AtlassianBinding.listProjectsTool,
+                                                                                    "inputs": ["startAt": startAt, "maxResults": 50]], token: token),
                           let object = page as? [String: Any] else { throw IntegrationError("provider-error") }
                     let values = (object["values"] as? [Any] ?? []).compactMap { item -> JiraProjectRef? in
                         guard let project = item as? [String: Any], let id = project["id"] as? String,
