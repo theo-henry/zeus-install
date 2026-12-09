@@ -24,20 +24,25 @@ struct JiraProjectRef: Equatable {
     }
 }
 
+typealias ConfluenceSpaceRef = JiraProjectRef
+
 struct IntegrationGrant: Equatable {
     var project: String
     var instance: String
     var jiraProjects: [JiraProjectRef]
+    var confluenceSpaces: [ConfluenceSpaceRef]
     var grantedAt: String
 
     var json: [String: Any] {
-        ["project": project, "instance": instance, "jiraProjects": jiraProjects.map(\.json), "grantedAt": grantedAt]
+        ["project": project, "instance": instance, "jiraProjects": jiraProjects.map(\.json),
+         "confluenceSpaces": confluenceSpaces.map(\.json), "grantedAt": grantedAt]
     }
 
-    init(project: String, instance: String, jiraProjects: [JiraProjectRef], grantedAt: String) {
+    init(project: String, instance: String, jiraProjects: [JiraProjectRef], confluenceSpaces: [ConfluenceSpaceRef] = [], grantedAt: String) {
         self.project = project
         self.instance = instance
         self.jiraProjects = jiraProjects
+        self.confluenceSpaces = confluenceSpaces
         self.grantedAt = grantedAt
     }
 
@@ -47,7 +52,16 @@ struct IntegrationGrant: Equatable {
               let grantedAt = object["grantedAt"] as? String else { return nil }
         let projects = list.compactMap(JiraProjectRef.init(json:))
         guard projects.count == list.count else { return nil }
-        self.init(project: project, instance: instance, jiraProjects: projects, grantedAt: grantedAt)
+        let spacesList: [Any]
+        if let raw = object["confluenceSpaces"] {
+            guard let list = raw as? [Any], list.count <= IntegrationGrants.maxConfluenceSpaces else { return nil }
+            spacesList = list
+        } else {
+            spacesList = []
+        }
+        let spaces = spacesList.compactMap(ConfluenceSpaceRef.init(json:))
+        guard spaces.count == spacesList.count else { return nil }
+        self.init(project: project, instance: instance, jiraProjects: projects, confluenceSpaces: spaces, grantedAt: grantedAt)
     }
 }
 
@@ -278,6 +292,7 @@ final class IntegrationRegistryStore {
 /// Grant changes (docs/integrations.md, "Grants").
 enum IntegrationGrants {
     static let maxJiraProjects = 50
+    static let maxConfluenceSpaces = 50
 
     enum Change: Equatable {
         /// Only removes: applies at once.

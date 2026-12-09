@@ -133,6 +133,20 @@ do {
 // MARK: Grants
 
 print("grants")
+// The approved Confluence plan keeps existing Jira grants readable and adds at most 50 shared spaces.
+let space = ConfluenceSpaceRef(id: "65538", key: "OPS", name: "Operations")
+let both = IntegrationGrant(project: "acme", instance: "p-0000000000000001", jiraProjects: [alpha],
+                            confluenceSpaces: [space], grantedAt: "2026-12-05T09:05:00Z")
+check("a Confluence space survives a grant round trip", IntegrationGrant(json: both.json) == both)
+var legacyGrant = both.json
+legacyGrant.removeValue(forKey: "confluenceSpaces")
+check("an existing Jira grant opens without Confluence spaces", IntegrationGrant(json: legacyGrant)?.confluenceSpaces == [])
+var oversizedGrant = both.json
+oversizedGrant["confluenceSpaces"] = Array(repeating: space.json, count: 51)
+check("a grant with more than 50 Confluence spaces is refused", IntegrationGrant(json: oversizedGrant) == nil)
+var malformedGrant = both.json
+malformedGrant["confluenceSpaces"] = ["not a space"]
+check("a malformed Confluence space is refused", IntegrationGrant(json: malformedGrant) == nil)
 check("a new Zeus project is an increase", IntegrationGrants.change(current: nil, to: ["10001"]) == .increase(added: ["10001"]))
 check("a new Jira project is an increase", IntegrationGrants.change(current: grantA, to: ["10001", "10002"]) == .increase(added: ["10002"]))
 check("a removal only is a decrease", IntegrationGrants.change(current: IntegrationGrant(project: "acme", instance: "p-1",
