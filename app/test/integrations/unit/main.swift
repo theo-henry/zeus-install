@@ -474,9 +474,11 @@ check("a missing iss is refused when the server sends it", throwsCode("provider-
 check("a missing read scope is refused", !AtlassianBinding.hasReadScopes(["read:jira:agent-interface", "search:jira:agent-interface", "offline_access"])
       && AtlassianBinding.hasReadScopes(AtlassianBinding.readScopes + ["write:jira-work"])
       && !AtlassianBinding.hasReadScopes(["read:jira-work", "read:jira-user", "offline_access"]))
-let tracedShape = IntegrationTrace.shape(.value(["account_id": "SENTINEL-acct", "email": "x@standin.test", "sites": [["id": "SENTINEL-site"]]]))
-check("a traced tool answer names its fields and none of its values", tracedShape == "object{account_id,email,sites}" && !tracedShape.contains("SENTINEL")
-      && IntegrationTrace.shape(.value([["id": "SENTINEL"]])) == "list(1) of object{id}")
+let tracedShape = IntegrationTrace.shape(.value(["account_id": "SENTINEL-acct", "email": "x@standin.test", "sites": [["id": "SENTINEL-site"]],
+                                                  "ALPHA-1": 1, "5b10ac8d82e05b22cc7d4ef5": 2]))
+check("a traced tool answer shows lower-case field names, a count, and no value or data key",
+      tracedShape == "object(5){?,?,account_id,email,sites}" && !tracedShape.contains("SENTINEL") && !tracedShape.contains("ALPHA")
+      && !tracedShape.contains("5b10") && IntegrationTrace.shape(.value([["id": "SENTINEL"]])) == "list(1) of object(1){id}")
 let redirect = HTTPAnswer(status: 302, headers: ["location": "https://evil.example"], body: Data())
 check("a 3xx answer to a token request is refused", throwsCode("provider-error") { _ = try IntegrationOAuth.tokens(redirect) })
 check("a 3xx answer of the provider is provider-error", ProviderHTTP.error(redirect)?.code == "provider-error")
