@@ -123,16 +123,23 @@ enum ProviderHTTP {
         return 60
     }
 
-    /// Only code-like words of a refusal: the `error` and `scope` parameters of `WWW-Authenticate` and a JSON body's string
-    /// `error` or `code`, each cut to the characters of an OAuth code. Free text of the body can hold an issue key, a site,
-    /// or an e-mail address and never reaches the trace.
+    /// Only code tokens of a refusal: the `error` and `scope` parameters of `WWW-Authenticate` and a JSON body's string
+    /// `error` or `code`. A value shows only when it is one OAuth code token (lower-case letters, digits and `_ : -`, no space
+    /// or dot; a scope is a list of such tokens), else as `?` and its length. Free text of the body can hold an issue key, a
+    /// site or an e-mail address and never reaches the trace.
     static func refusalCodes(_ answer: HTTPAnswer) -> String {
-        func code(_ value: String) -> String { String(value.filter { $0.isASCII && ($0.isLetter || $0.isNumber || "_.:- ".contains($0)) }.prefix(120)) }
+        func token(_ value: Substring) -> String {
+            let isCode = !value.isEmpty && value.count <= 60 && value.allSatisfy { $0.isASCII && ($0.isLowercase || $0.isNumber || "_:-".contains($0)) }
+            return isCode ? String(value) : "?\(value.count)"
+        }
+        func code(_ value: String, list: Bool = false) -> String {
+            list ? value.split(separator: " ", omittingEmptySubsequences: true).prefix(12).map(token).joined(separator: " ") : token(Substring(value))
+        }
         var parts: [String] = []
         if let header = answer.header("www-authenticate") {
             for name in ["error", "scope"] {
                 if let range = header.range(of: name + "=\"") {
-                    parts.append(name + "=" + code(String(header[range.upperBound...].prefix { $0 != "\"" })))
+                    parts.append(name + "=" + code(String(header[range.upperBound...].prefix { $0 != "\"" }), list: name == "scope"))
                 }
             }
         }

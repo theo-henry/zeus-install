@@ -523,6 +523,12 @@ check("HTTP 403 is approval-needed", error and error["code"] == "approval-needed
 check("the trace names the codes of a 403 and none of its free text",
       "provider 403: error=insufficient_scope scope=read:jira:agent-interface body.error=insufficient_scope" in trace()
       and "SENTINEL ALPHA-1" not in trace())
+# A free-text `error` of a non-403 refusal (a 500 here) holds an issue key and a site host: neither may reach the trace.
+standin.scenario(next={"status": 500, "body": {"error": "Issue ALPHA-1 is not visible on alpha.standin.test"}})
+_, error = tool(tab1, "jira_get_issue", {"connection": connection, "issue": "ALPHA-1"})
+check("a 500 with a free-text error is provider-error", error and error["code"] == "provider-error")
+check("the trace of a 500 holds the status and the length of its free text, not the text",
+      "provider 500: body.error=?" in trace() and "alpha.standin.test" not in trace() and "Issue ALPHA-1 is not" not in trace())
 request_id = post({"type": "integration-check", "connection": connection})
 result(tab1, request_id)
 
