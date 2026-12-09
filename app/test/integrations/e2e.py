@@ -455,7 +455,7 @@ request_id = post({"type": "integration-grant", "connection": connection, "proje
 answer = result(tab1, request_id)
 check("a message without spaces keeps the shared spaces", answer and answer["ok"] and [x["key"] for x in connection_grants()[0]["confluenceSpaces"]] == ["OPS"])
 # A Jira-only message that changes the Jira projects reaches setGrant, which must keep the spaces on both paths.
-request_id = post({"type": "integration-grant", "connection": connection, "project": "acme", "jiraProjects": ["10001", "10003"]})
+request_id = post({"type": "integration-grant", "connection": connection, "project": "acme", "jiraProjects": ["10001", "10002"]})
 press(1, "grant")
 answer = result(tab1, request_id)
 check("adding a Jira project without spaces keeps the shared spaces", answer and answer["ok"] and len(connection_grants()[0]["jiraProjects"]) == 2
