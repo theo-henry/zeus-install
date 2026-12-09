@@ -488,6 +488,9 @@ check("a one-field data envelope is removed once and nothing else is",
 check("the sites answer is a list or an object with a resources list (seen live), and nothing else",
       AtlassianBinding.siteList([["id": "a"]])?.count == 1 && AtlassianBinding.siteList(["resources": [["id": "a"], ["id": "b"]]])?.count == 2
       && AtlassianBinding.siteList(["resources": "x"]) == nil && AtlassianBinding.siteList(["sites": []]) == nil)
+check("a project page is values, projects or a bare list, and nothing else",
+      AtlassianBinding.projectList(["values": [["id": "1"]]])?.count == 1 && AtlassianBinding.projectList(["projects": [["id": "1"], ["id": "2"]]])?.count == 2
+      && AtlassianBinding.projectList([["id": "1"]])?.count == 1 && AtlassianBinding.projectList(["items": []]) == nil)
 let redirect = HTTPAnswer(status: 302, headers: ["location": "https://evil.example"], body: Data())
 check("a 3xx answer to a token request is refused", throwsCode("provider-error") { _ = try IntegrationOAuth.tokens(redirect) })
 check("a 3xx answer of the provider is provider-error", ProviderHTTP.error(redirect)?.code == "provider-error")

@@ -275,11 +275,12 @@ extension IntegrationBroker {
                 while true {
                     let pageResult = try client.call(.listProjects, ["cloudId": connection.cloudID,
                                                                      "inputs": ["startAt": startAt, "maxResults": 50]], token: token)
-                    guard case let .value(page) = pageResult, let object = page as? [String: Any] else {
+                    guard case let .value(page) = pageResult else {
                         IntegrationTrace.log("project list answer: \(IntegrationTrace.shape(pageResult))")
                         throw IntegrationError("provider-error")
                     }
-                    guard let list = object["values"] as? [Any] else {
+                    let object = page as? [String: Any] ?? [:]
+                    guard let list = AtlassianBinding.projectList(page) else {
                         IntegrationTrace.log("project list answer without values: \(IntegrationTrace.shape(pageResult))")
                         throw IntegrationError("provider-error")
                     }

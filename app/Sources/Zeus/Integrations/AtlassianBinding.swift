@@ -34,6 +34,13 @@ enum AtlassianBinding {
         if let list = value as? [Any] { return list }
         return (value as? [String: Any])?["resources"] as? [Any]
     }
+    /// One page of `listJiraProjects`: Jira's page object holds `values`; the v2 server wraps lists in a named field
+    /// (its sites answer uses `resources`), so `projects` and a bare list are accepted too.
+    static func projectList(_ value: Any) -> [Any]? {
+        if let list = value as? [Any] { return list }
+        guard let object = value as? [String: Any] else { return nil }
+        return object["values"] as? [Any] ?? object["projects"] as? [Any]
+    }
     /// The only deferred read tool that `executeRead` runs.
     static let listProjectsTool = "listJiraProjects"
     /// The authorization server hosts of a release build. Checked against the real endpoint before release.
