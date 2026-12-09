@@ -586,7 +586,10 @@ final class IntegrationBroker {
                     try client.call(.getIssue, ["cloudId": connection.cloudID, "issueIdOrKey": request.key,
                                                 "fields": AtlassianBinding.issueFields], token: token, cancel: cancel)
                 }
-                guard case let .value(raw) = value, let issue = raw as? [String: Any] else { throw IntegrationError.notFound(request.key) }
+                guard case let .value(raw) = value, let issue = raw as? [String: Any] else {
+                    IntegrationTrace.log("issue answer: \(IntegrationTrace.shape(value))")
+                    throw IntegrationError.notFound(request.key)
+                }
                 // 13: the result check.
                 output = try AtlassianBinding.issueOutput(issue, request: request, grant: grant, connection: connection, retrievedAt: retrievedAt)
             } else {
@@ -597,13 +600,18 @@ final class IntegrationBroker {
                     try client.call(.search, ["cloudId": connection.cloudID, "jql": jql, "fields": AtlassianBinding.searchFields,
                                               "maxResults": request.maxResults], token: token, cancel: cancel)
                 }
-                guard case let .value(raw) = value, let result = raw as? [String: Any] else { throw IntegrationError("provider-error") }
+                guard case let .value(raw) = value, let result = raw as? [String: Any] else {
+                    IntegrationTrace.log("search answer: \(IntegrationTrace.shape(value))")
+                    throw IntegrationError("provider-error")
+                }
                 output = try AtlassianBinding.searchOutput(result, request: request, projects: projects, connection: connection,
                                                            retrievedAt: retrievedAt)
             }
         } catch let error as IntegrationError {
+            if error.code == "provider-error" { IntegrationTrace.log("tool call ended provider-error") }
             return done(cancel.cancelled ? IntegrationError("cancelled") : error)
         } catch {
+            IntegrationTrace.log("tool call ended with an error that is not an integration error")
             return done(IntegrationError("provider-error"))
         }
         connections.setState(connection.id, "ready", checked: true)

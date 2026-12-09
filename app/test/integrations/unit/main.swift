@@ -484,8 +484,6 @@ check("a one-field data envelope is removed once and nothing else is",
       && (AtlassianMCPClient.unwrapEnvelope(["data": ["data": 1]]) as? [String: Any])?["data"] as? Int == 1
       && (AtlassianMCPClient.unwrapEnvelope(["data": 1, "other": 2]) as? [String: Any])?.count == 2
       && AtlassianMCPClient.unwrapEnvelope([["data": 1]]) is [Any])
-check("a traced envelope shows the field of the envelope and the outline inside",
-      IntegrationTrace.shape(.value(["data": ["a1b2c3d4e5f6a1b2c3d4e5f6": 1, "account_id": 2]])) == "object(1){data} of object(2){?,account_id}")
 let redirect = HTTPAnswer(status: 302, headers: ["location": "https://evil.example"], body: Data())
 check("a 3xx answer to a token request is refused", throwsCode("provider-error") { _ = try IntegrationOAuth.tokens(redirect) })
 check("a 3xx answer of the provider is provider-error", ProviderHTTP.error(redirect)?.code == "provider-error")

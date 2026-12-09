@@ -311,7 +311,8 @@ final class AtlassianMCPClient {
         return value
     }
 
-    /// Calls one of the five operations. The result is `structuredContent`, else the first text content parsed as JSON.
+    /// Calls one of the five operations. The result is `structuredContent`, else the first text content parsed as JSON, with
+    /// a one-field `data` envelope removed (`unwrapEnvelope`).
     func call(_ operation: AtlassianOperation, _ arguments: [String: Any], token: String, timeout: TimeInterval = 30,
               cancel: HTTPCancel? = nil) throws -> ToolResult {
         try ensureInitialized(token: token, timeout: timeout, cancel: cancel)

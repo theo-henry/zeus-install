@@ -150,6 +150,7 @@ extension IntegrationBroker {
             }
             site = same
         } else if sites.isEmpty {
+            IntegrationTrace.log("sites answer without a usable site: \(IntegrationTrace.shape(sitesResult)) with \(siteList.count) items")
             throw IntegrationError("no-site")
         } else if sites.count == 1 {
             site = sites[0]
@@ -242,10 +243,18 @@ extension IntegrationBroker {
         do {
             try connections.withAccess(connection) { client, token in
                 guard AtlassianBinding.toolShapeIsValid(try client.listTools(token: token)) else { throw IntegrationError("provider-changed") }
-                guard case let .value(user) = try client.call(.userInfo, [:], token: token),
-                      let account = (user as? [String: Any])?["account_id"] as? String ?? (user as? [String: Any])?["accountId"] as? String,
-                      case let .value(sites) = try client.call(.resources, [:], token: token), let list = sites as? [Any]
-                else { throw IntegrationError("provider-error") }
+                let userResult = try client.call(.userInfo, [:], token: token)
+                guard case let .value(user) = userResult,
+                      let account = (user as? [String: Any])?["account_id"] as? String ?? (user as? [String: Any])?["accountId"] as? String
+                else {
+                    IntegrationTrace.log("check user info answer: \(IntegrationTrace.shape(userResult))")
+                    throw IntegrationError("provider-error")
+                }
+                let sitesResult = try client.call(.resources, [:], token: token)
+                guard case let .value(sites) = sitesResult, let list = sites as? [Any] else {
+                    IntegrationTrace.log("check sites answer: \(IntegrationTrace.shape(sitesResult))")
+                    throw IntegrationError("provider-error")
+                }
                 let cloudIDs = list.compactMap { ($0 as? [String: Any])?["id"] as? String }
                 guard account == connection.accountID, cloudIDs.contains(connection.cloudID) else { throw IntegrationError("needs-sign-in") }
             }
@@ -264,10 +273,16 @@ extension IntegrationBroker {
                 var projects: [JiraProjectRef] = []
                 var startAt = 0
                 while true {
-                    guard case let .value(page) = try client.call(.listProjects, ["cloudId": connection.cloudID,
-                                                                                    "inputs": ["startAt": startAt, "maxResults": 50]], token: token),
-                          let object = page as? [String: Any] else { throw IntegrationError("provider-error") }
-                    guard let list = object["values"] as? [Any] else { throw IntegrationError("provider-error") }
+                    let pageResult = try client.call(.listProjects, ["cloudId": connection.cloudID,
+                                                                     "inputs": ["startAt": startAt, "maxResults": 50]], token: token)
+                    guard case let .value(page) = pageResult, let object = page as? [String: Any] else {
+                        IntegrationTrace.log("project list answer: \(IntegrationTrace.shape(pageResult))")
+                        throw IntegrationError("provider-error")
+                    }
+                    guard let list = object["values"] as? [Any] else {
+                        IntegrationTrace.log("project list answer without values: \(IntegrationTrace.shape(pageResult))")
+                        throw IntegrationError("provider-error")
+                    }
                     let values = list.compactMap { item -> JiraProjectRef? in
                         guard let project = item as? [String: Any], let id = project["id"] as? String,
                               let key = project["key"] as? String else { return nil }
