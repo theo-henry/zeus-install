@@ -36,6 +36,7 @@ SCENARIO_DEFAULTS = {
     "next": None,
     "toolShape": "ok",
     "ignoreProjectFilter": False,
+    "projectsAnswer": "ok",
 }
 
 USERS = {
@@ -509,6 +510,8 @@ class Handler(BaseHTTPRequestHandler):
             values = [PROJECTS[pid] for pid in sorted(visible)]
             start, count = int(inputs.get("startAt", 0)), int(inputs.get("maxResults", 50))
             page = values[start:start + count]
+            if state.scenario["projectsAnswer"] == "wrapped":
+                return {"projects": page}
             return {"values": page, "startAt": start, "maxResults": count, "total": len(values), "isLast": start + count >= len(values)}
         if name == "getJiraIssue":
             key = str(arguments.get("issueIdOrKey", "")).upper()

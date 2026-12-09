@@ -251,6 +251,8 @@ final class AtlassianMCPClient {
     func call(_ operation: AtlassianOperation, _ arguments: [String: Any], token: String, timeout: TimeInterval = 30,
               cancel: HTTPCancel? = nil) throws -> ToolResult {
         try ensureInitialized(token: token, timeout: timeout, cancel: cancel)
+        var arguments = arguments
+        if operation == .listProjects { arguments["name"] = AtlassianBinding.listProjectsTool }
         let result = try rpc("tools/call", params: ["name": operation.rawValue, "arguments": arguments], token: token,
                              timeout: timeout, cancel: cancel) ?? [:]
         if IntegrationJSON.bool(result["isError"]) == true { return .toolError }
