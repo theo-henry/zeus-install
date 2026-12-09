@@ -28,8 +28,8 @@ enum AtlassianOperation: String, CaseIterable {
         case .listProjects, .listSpaces: return ["cloudId", "name", "inputs"]
         case .getIssue: return ["cloudId", "issueIdOrKey", "fields"]
         case .search: return ["cloudId", "jql", "fields", "maxResults"]
-        case .getPage: return ["cloudId", "contentId", "contentUrl", "detail", "content_format"]
-        case .searchPages: return ["cloudId", "cql", "limit", "cursor"]
+        case .getPage: return ["cloudId", "contentId", "detail", "content_format"]
+        case .searchPages: return ["cloudId", "cql", "limit"]
         }
     }
 }

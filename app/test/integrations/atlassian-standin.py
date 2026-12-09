@@ -553,8 +553,7 @@ class Handler(BaseHTTPRequestHandler):
         if name == "getConfluenceContent":
             if arguments.get("detail") != "full" or arguments.get("content_format") != "markdown":
                 return None
-            return envelope(next((page for page in PAGES if arguments.get("contentId") == page["id"]
-                                  or arguments.get("contentUrl") == page["url"]), None))
+            return envelope(next((page for page in PAGES if arguments.get("contentId") == page["id"]), None))
         if name == "searchConfluence":
             if "limit" not in arguments or arguments.get("cql") != 'space in ("OPS") AND text ~ "invoice" ORDER BY lastmodified DESC':
                 return None
