@@ -876,7 +876,7 @@ if let entry = signInBroker.readRegistry().1?.connection(connectedID) {
     check("the space list reads every page of the provider", pagedList?.spaces.map(\.key) == ["OPS", "TEAM"] && pagedList?.truncated == false)
     var oldConnection = entry
     oldConnection.grantedScopes = AtlassianBinding.jiraScopes
-    check("a connection without the Confluence scopes needs a Reconnect for spaces", throwsCode("approval-needed") { _ = try signInBroker.confluenceSpaces(oldConnection) })
+    check("a connection without the Confluence scopes needs a Reconnect for spaces", throwsCode("reconnect-needed") { _ = try signInBroker.confluenceSpaces(oldConnection) })
     check("the same connection still lists its Jira projects", (try? signInBroker.resources(oldConnection)) != nil)
     let afterRefusal = signInBroker.connections.state(oldConnection, connecting: false).state
     check("a refused space list leaves the connection state that lets Jira tool calls through (\(afterRefusal))",
