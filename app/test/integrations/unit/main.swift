@@ -485,6 +485,9 @@ check("a one-field data envelope is removed once and nothing else is",
       && (AtlassianMCPClient.unwrapEnvelope(["data": ["data": 1]]) as? [String: Any])?["data"] as? Int == 1
       && (AtlassianMCPClient.unwrapEnvelope(["data": 1, "other": 2]) as? [String: Any])?.count == 2
       && AtlassianMCPClient.unwrapEnvelope([["data": 1]]) is [Any])
+check("the sites answer is a list or an object with a resources list (seen live), and nothing else",
+      AtlassianBinding.siteList([["id": "a"]])?.count == 1 && AtlassianBinding.siteList(["resources": [["id": "a"], ["id": "b"]]])?.count == 2
+      && AtlassianBinding.siteList(["resources": "x"]) == nil && AtlassianBinding.siteList(["sites": []]) == nil)
 let redirect = HTTPAnswer(status: 302, headers: ["location": "https://evil.example"], body: Data())
 check("a 3xx answer to a token request is refused", throwsCode("provider-error") { _ = try IntegrationOAuth.tokens(redirect) })
 check("a 3xx answer of the provider is provider-error", ProviderHTTP.error(redirect)?.code == "provider-error")

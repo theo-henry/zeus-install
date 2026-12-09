@@ -134,7 +134,7 @@ extension IntegrationBroker {
             throw IntegrationError("provider-error")
         }
         let sitesResult = try mcpCall { try mcp.call(.resources, [:], token: tokens.access) }
-        guard case let .value(sitesValue) = sitesResult, let siteList = sitesValue as? [Any] else {
+        guard case let .value(sitesValue) = sitesResult, let siteList = AtlassianBinding.siteList(sitesValue) else {
             IntegrationTrace.log("sites answer: \(IntegrationTrace.shape(sitesResult))")
             throw IntegrationError("provider-error")
         }
@@ -251,7 +251,7 @@ extension IntegrationBroker {
                     throw IntegrationError("provider-error")
                 }
                 let sitesResult = try client.call(.resources, [:], token: token)
-                guard case let .value(sites) = sitesResult, let list = sites as? [Any] else {
+                guard case let .value(sites) = sitesResult, let list = AtlassianBinding.siteList(sites) else {
                     IntegrationTrace.log("check sites answer: \(IntegrationTrace.shape(sitesResult))")
                     throw IntegrationError("provider-error")
                 }

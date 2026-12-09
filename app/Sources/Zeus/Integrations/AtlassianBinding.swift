@@ -29,6 +29,11 @@ enum AtlassianBinding {
     static let resource = "https://mcp.atlassian.com/v2/mcp"
     /// The read scopes that the sign-in asks for: the v2 agent-interface scopes for Jira read and search, `read:me` and `read:account` (the MCP server answers 403 insufficient_scope to user info and sites calls without them) and `offline_access`.
     static let readScopes = ["read:jira:agent-interface", "search:jira:agent-interface", "read:me", "read:account", "offline_access"]
+    /// The site list of `getAccessibleAtlassianResources`: v2 answers `{"resources": [...]}` (seen live); a bare list is accepted too.
+    static func siteList(_ value: Any) -> [Any]? {
+        if let list = value as? [Any] { return list }
+        return (value as? [String: Any])?["resources"] as? [Any]
+    }
     /// The only deferred read tool that `executeRead` runs.
     static let listProjectsTool = "listJiraProjects"
     /// The authorization server hosts of a release build. Checked against the real endpoint before release.

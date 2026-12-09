@@ -505,7 +505,9 @@ class Handler(BaseHTTPRequestHandler):
             return envelope(dict(user))
         if name == "getAccessibleAtlassianResources":
             with state.lock:
-                return envelope([dict(site, scopes=READ_SCOPES.split()) for site in state.sites()])
+                sites = [dict(site, scopes=READ_SCOPES.split()) for site in state.sites()]
+                # Seen live: the envelope's content is itself an object with a resources list.
+                return envelope({"resources": sites} if state.scenario["envelope"] else sites)
         if arguments.get("cloudId") not in [site["id"] for site in SITES.values()]:
             return None
         if name == "executeRead":
