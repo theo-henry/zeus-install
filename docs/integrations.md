@@ -161,7 +161,7 @@ No HTTP request of the broker follows a redirect: a 3xx answer is `provider-erro
 
 The resource is `https://mcp.atlassian.com/v2/mcp`, through a small Streamable HTTP MCP client in Swift (`IntegrationHTTP.swift`).
 The binding can send only five operations (`AtlassianOperation`): `atlassianUserInfo`, `getAccessibleAtlassianResources`, `executeRead`, `getJiraIssue`, and `searchJiraIssuesUsingJql`.
-`executeRead` runs only `listJiraProjects` (the Atlassian v2 server keeps it out of the primary tool list); the read scopes are `read:jira:agent-interface`, `search:jira:agent-interface`, and `offline_access`.
+`executeRead` runs only `listJiraProjects` (the Atlassian v2 server keeps it out of the primary tool list); the read scopes are `read:jira:agent-interface`, `search:jira:agent-interface`, `read:me` (the server answers 403 insufficient_scope to a token without it), and `offline_access`.
 Before the first call with an access token, and at each sign-in and check, the tool-shape check makes sure that the provider still offers these operations with the same arguments (for `executeRead`, only its outer arguments; the `listJiraProjects` inputs and answer are checked when the call is made, and an answer without a `values` list is `provider-error`); else the connection is `provider-changed` and nothing is called.
 
 The model never sends JQL: `jira_search` takes fields, and the broker builds the JQL with each value in quotes and the project filter first (`AtlassianBinding.jql`).

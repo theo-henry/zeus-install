@@ -28,7 +28,7 @@ enum AtlassianOperation: String, CaseIterable {
 enum AtlassianBinding {
     static let resource = "https://mcp.atlassian.com/v2/mcp"
     /// The read scopes that the sign-in asks for: the v2 agent-interface scopes that the authorization server lists.
-    static let readScopes = ["read:jira:agent-interface", "search:jira:agent-interface", "offline_access"]
+    static let readScopes = ["read:jira:agent-interface", "search:jira:agent-interface", "read:me", "offline_access"]
     /// The only deferred read tool that `executeRead` runs.
     static let listProjectsTool = "listJiraProjects"
     /// The authorization server hosts of a release build. Checked against the real endpoint before release.

@@ -24,7 +24,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlparse
 
-READ_SCOPES = "read:jira:agent-interface search:jira:agent-interface offline_access"
+READ_SCOPES = "read:jira:agent-interface search:jira:agent-interface read:me offline_access"
 SCENARIO_DEFAULTS = {
     "user": "a",
     "authorize": "ok",

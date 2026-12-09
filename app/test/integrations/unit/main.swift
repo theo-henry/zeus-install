@@ -471,7 +471,7 @@ endpointsIss = try! IntegrationOAuth.endpoints(metadata: issRequired, server: se
 check("a missing iss is refused when the server sends it", throwsCode("provider-error") {
     _ = try IntegrationOAuth.code(from: ["state": "s1", "code": "c1"], state: "s1", endpoints: endpointsIss)
 })
-check("a missing read scope is refused", !AtlassianBinding.hasReadScopes(["read:jira:agent-interface", "offline_access"])
+check("a missing read scope is refused", !AtlassianBinding.hasReadScopes(["read:jira:agent-interface", "search:jira:agent-interface", "offline_access"])
       && AtlassianBinding.hasReadScopes(AtlassianBinding.readScopes + ["write:jira-work"])
       && !AtlassianBinding.hasReadScopes(["read:jira-work", "read:jira-user", "offline_access"]))
 let redirect = HTTPAnswer(status: 302, headers: ["location": "https://evil.example"], body: Data())
