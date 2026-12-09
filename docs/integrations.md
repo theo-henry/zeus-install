@@ -256,7 +256,7 @@ A provider that is not released is not in the status event and has no capability
 Atlassian was added when all of these held:
 
 1. The three parts (zeus, the app, Zeus Editor) are released.
-2. A live check on a real Atlassian Cloud site passed in a debug build beside the installed app, with a test keychain: connect, share one Jira project, read one issue with its link, `out-of-grant` for an unshared project, `Unavailable in EU`, and no token, issue key, text or account name in the audit or trace. The site was one the maintainer already used, not the Apolix IT pilot tenant.
+2. A live check on a real Atlassian Cloud site passed in a debug build beside the installed app, with a test keychain: connect, share one Jira project, search it and read one issue with its link, `out-of-grant` for an unshared project, no grant for a zero-data-copy project, and no token, issue key, text or account name in the audit or trace. The site was one the maintainer already used, not the Apolix IT pilot tenant.
 3. The five operations, the pinned hosts (`AtlassianBinding.pinnedHosts`), and the read scopes (`AtlassianBinding.readScopes`) are checked against the real v2 endpoint, and the binding matches them.
 
 ## 9. Versions and older parts
