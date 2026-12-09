@@ -454,6 +454,16 @@ check("Share adds only the confirmed space", answer and answer["ok"] and [x["key
 request_id = post({"type": "integration-grant", "connection": connection, "project": "acme", "jiraProjects": ["10001"]})
 answer = result(tab1, request_id)
 check("a message without spaces keeps the shared spaces", answer and answer["ok"] and [x["key"] for x in connection_grants()[0]["confluenceSpaces"]] == ["OPS"])
+# A Jira-only message that changes the Jira projects reaches setGrant, which must keep the spaces on both paths.
+request_id = post({"type": "integration-grant", "connection": connection, "project": "acme", "jiraProjects": ["10001", "10003"]})
+press(1, "grant")
+answer = result(tab1, request_id)
+check("adding a Jira project without spaces keeps the shared spaces", answer and answer["ok"] and len(connection_grants()[0]["jiraProjects"]) == 2
+      and [x["key"] for x in connection_grants()[0]["confluenceSpaces"]] == ["OPS"])
+request_id = post({"type": "integration-grant", "connection": connection, "project": "acme", "jiraProjects": ["10001"]})
+answer = result(tab1, request_id)
+check("removing a Jira project without spaces keeps the shared spaces", answer and answer["ok"] and [p["key"] for p in connection_grants()[0]["jiraProjects"]] == ["ALPHA"]
+      and [x["key"] for x in connection_grants()[0]["confluenceSpaces"]] == ["OPS"])
 listing, _ = tool(tab1, "list_connections")
 row = listing["connections"][0]
 check("list_connections lists the Confluence tools and spaces", row["tools"] == ["jira_get_issue", "jira_search", "confluence_get_page", "confluence_search"]

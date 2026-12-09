@@ -833,6 +833,14 @@ check("a page whose space id is granted but whose key is another is out-of-grant
     _ = try AtlassianBinding.pageOutput(page(space: ["id": "65538", "key": "HR"]), pageID: "123456", grant: spacesGrant,
                                         connection: confluenceConnection, retrievedAt: "")
 })
+check("a page that names only an ungranted space id is out-of-grant", throwsCode("out-of-grant") {
+    _ = try AtlassianBinding.pageOutput(["id": "123456", "title": "Salaries", "spaceId": "70000", "body": "x"], pageID: "123456",
+                                        grant: spacesGrant, connection: confluenceConnection, retrievedAt: "")
+})
+check("a page whose space object has an ungranted id and no key is out-of-grant", throwsCode("out-of-grant") {
+    _ = try AtlassianBinding.pageOutput(page(space: ["id": "70000"]), pageID: "123456", grant: spacesGrant,
+                                        connection: confluenceConnection, retrievedAt: "")
+})
 check("a page whose link is on another site is out-of-grant", throwsCode("out-of-grant") {
     _ = try AtlassianBinding.pageOutput(page(url: "https://other.standin.test/wiki/spaces/OPS/pages/123456"), pageID: "123456",
                                         grant: spacesGrant, connection: confluenceConnection, retrievedAt: "")
@@ -851,12 +859,13 @@ let hits: [String: Any] = ["results": [
     ["id": "222", "title": "Salaries", "space": ["id": "70000", "key": "HR"]],
     ["id": "333", "title": "Elsewhere", "space": ["id": "65539", "key": "TEAM"], "url": "https://other.standin.test/wiki/spaces/TEAM/pages/333"],
     ["id": "../x", "title": "Bad id", "space": ["id": "65538", "key": "OPS"]],
+    ["id": "444", "title": "Id only", "spaceId": "70000"],
 ]]
 let hitRequest = try! AtlassianBinding.confluenceSearchRequest(["connection": "c-0123456789abcdef", "text": "invoice"])
 let hitResult = try! AtlassianBinding.searchPagesOutput(hits, request: hitRequest, spaces: [opsSpace, teamSpace], connection: confluenceConnection, retrievedAt: "")
 let shownHits = hitResult["pages"] as! [[String: Any]]
-check("a search drops the hits of unshared spaces, of another site and with a bad id, and counts them",
-      shownHits.map { $0["id"] as? String } == ["123456"] && hitResult["dropped"] as? Int == 3
+check("a search drops the hits of unshared spaces, of another site, with a space id only and with a bad id, and counts them",
+      shownHits.map { $0["id"] as? String } == ["123456"] && hitResult["dropped"] as? Int == 4
       && (shownHits[0]["excerpt"] as? String)?.count == 500 && shownHits[0]["url"] as? String == "https://alpha.standin.test/wiki/spaces/OPS/pages/123456")
 check("a search answer without a results list is provider-error", throwsCode("provider-error") {
     _ = try AtlassianBinding.searchPagesOutput(["pages": []], request: hitRequest, spaces: [opsSpace], connection: confluenceConnection, retrievedAt: "")

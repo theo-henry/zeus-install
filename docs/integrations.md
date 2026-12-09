@@ -15,7 +15,7 @@ The code is in `app/Sources/Zeus/Integrations`.
 ## 1. How a chat reaches a connection
 
 1. In Settings > Integrations, the consultant chooses **+ Atlassian**, confirms the native sheet, and signs in in the system browser.
-2. The consultant shares chosen Jira projects of that connection with one Zeus project, and confirms the native sheet.
+2. The consultant shares chosen Jira projects and Confluence spaces of that connection with one Zeus project, and confirms the native sheet.
 3. The app starts every Standard tab with `ZEUS_INTEGRATIONS_PROTOCOL=1` and `ZEUS_INTEGRATIONS_SOCKET=<socket path>`.
    EU sessions and automation runs never get these variables.
    Before each Claude Code start, the `zeus` launcher gets a one-time ticket from the broker and gives the adapter to Claude Code with `--mcp-config`.
@@ -237,7 +237,7 @@ There is one sheet at a time; another request gets `busy`.
 |---|---|---|
 | Connect | "Connect Atlassian?" | Open browser |
 | Reconnect | "Sign in to Atlassian again?" | Open browser |
-| Grant | "Share Jira with “<project name>”?" (with the account, the site, the Jira projects, each new one marked “new”, and "Read only in Zeus") | Share |
+| Grant | "Share Jira with “<project name>”?", "Share Confluence with …?" or "Share Jira and Confluence with …?" (with the account, the site, the Jira projects and Confluence spaces, each new one marked “new”, and "Read only in Zeus") | Share |
 | Resume | "Resume <display name>?" | Resume |
 | Sign out | "Sign out of <display name>?" | Sign out |
 | Reset | "Reset integrations?" | Reset |
@@ -261,7 +261,7 @@ Debug test actions: `test-integration-sheet:<n>` presses button `n` of the open 
 
 `IntegrationProviders.released` lists the providers that release builds offer; it lists Atlassian in this build.
 A provider that is not released is not in the status event and has no capability in `hello`, so the adapter lists no Jira tool.
-`IntegrationProviders.confluenceReleased` is false until the Confluence live check passes on a real site; release builds then offer Jira only, and a debug build with the test switch offers both.
+`IntegrationProviders.confluenceReleased` is false until the Confluence live check passes on a real site; release builds offer Jira only until then, and a debug build with the test switch offers both.
 Atlassian was added when all of these held:
 
 1. The three parts (zeus, the app, Zeus Editor) are released.
