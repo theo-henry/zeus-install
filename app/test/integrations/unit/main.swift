@@ -685,6 +685,9 @@ let outside: [String: Any] = ["issues": [["key": "BRAVO-1", "fields": ["project"
 check("a search result outside the filter is provider-boundary-violation", throwsCode("provider-boundary-violation") {
     _ = try AtlassianBinding.searchOutput(outside, request: searchRequest, projects: [alpha], connection: withGrant, retrievedAt: "")
 })
+check("a search answer without an issues list is provider-error, not an empty result",
+      throwsCode("provider-error") { _ = try AtlassianBinding.searchOutput(["results": []], request: searchRequest, projects: [alpha], connection: withGrant, retrievedAt: "") }
+      && ((try? AtlassianBinding.searchOutput(["issues": []], request: searchRequest, projects: [alpha], connection: withGrant, retrievedAt: "")) != nil))
 check("statusCategory mapping", AtlassianBinding.statusCategory(["statusCategory": ["key": "new"]]) == "to-do"
       && AtlassianBinding.statusCategory(["statusCategory": ["key": "indeterminate"]]) == "in-progress"
       && AtlassianBinding.statusCategory(["statusCategory": ["key": "other"]]) == "unknown")

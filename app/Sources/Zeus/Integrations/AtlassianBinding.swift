@@ -348,7 +348,10 @@ enum AtlassianBinding {
         let project = fields["project"] as? [String: Any] ?? [:]
         let returnedKey = (issue["key"] as? String ?? "").uppercased()
         guard let projectID = project["id"] as? String, let granted = grant.jiraProjects.first(where: { $0.id == projectID }),
-              projectPart(returnedKey) == granted.key.uppercased() else { throw IntegrationError("out-of-grant") }
+              projectPart(returnedKey) == granted.key.uppercased() else {
+            IntegrationTrace.log("issue refused as out-of-grant: issue \(IntegrationTrace.shape(.value(issue))), fields \(IntegrationTrace.shape(.value(fields))), project \(IntegrationTrace.shape(.value(project)))")
+            throw IntegrationError("out-of-grant")
+        }
         let grantKeys = Set(grant.jiraProjects.map { $0.key.uppercased() })
 
         let (summary, _) = IntegrationText.cut(IntegrationText.clean(fields["summary"] as? String ?? ""), 500)
@@ -421,7 +424,12 @@ enum AtlassianBinding {
     static func searchOutput(_ answer: [String: Any], request: SearchRequest, projects: [JiraProjectRef],
                              connection: IntegrationConnection, retrievedAt: String) throws -> [String: Any] {
         let allowed = Set(projects.map(\.id))
-        let issues = (answer["issues"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }
+        // An answer without an issues list is not an empty result: the answer does not parse (docs/integrations.md, errors).
+        guard let issueList = answer["issues"] as? [Any] else {
+            IntegrationTrace.log("search answer without an issues list: \(IntegrationTrace.shape(.value(answer)))")
+            throw IntegrationError("provider-error")
+        }
+        let issues = issueList.compactMap { $0 as? [String: Any] }
         for issue in issues {
             let projectID = ((issue["fields"] as? [String: Any])?["project"] as? [String: Any])?["id"] as? String
             guard let projectID, allowed.contains(projectID) else { throw IntegrationError("provider-boundary-violation") }
