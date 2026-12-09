@@ -507,7 +507,7 @@ class Handler(BaseHTTPRequestHandler):
             with state.lock:
                 sites = [dict(site, scopes=READ_SCOPES.split()) for site in state.sites()]
                 if state.scenario["envelope"]:
-                    # Seen live: v2 names the cloud id cloudId and sends no name.
+                    # v2 sends items of cloudId, url and products, with no name.
                     sites = [{"cloudId": site["id"], "url": site["url"], "products": []} for site in sites]
                 # Seen live: the envelope's content is itself an object with a resources list.
                 return envelope({"resources": sites} if state.scenario["envelope"] else sites)

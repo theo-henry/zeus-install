@@ -34,7 +34,7 @@ enum AtlassianBinding {
         if let list = value as? [Any] { return list }
         return (value as? [String: Any])?["resources"] as? [Any]
     }
-    /// The cloud id of one site item: v1 named it `id`; the v2 answer (seen live) has a camel-case field, `cloudId`, and no `name`.
+    /// The cloud id of one site item: v1 named it `id`; the v2 answer has an item with one camel-case field (the debug trace hides its name; Atlassian's tool list says `cloudId`), `products`, `url` and no `name`.
     static func siteID(_ site: [String: Any]) -> String? {
         site["cloudId"] as? String ?? site["id"] as? String
     }
