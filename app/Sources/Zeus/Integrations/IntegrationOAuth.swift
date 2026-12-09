@@ -177,7 +177,10 @@ enum IntegrationOAuth {
     // MARK: Tokens
 
     static func tokens(_ answer: HTTPAnswer, now: Date = Date()) throws -> OAuthTokens {
-        if (300 ..< 400).contains(answer.status) { throw IntegrationError("provider-error") }
+        if (300 ..< 400).contains(answer.status) {
+            IntegrationTrace.log("token answer \(answer.status): redirect")
+            throw IntegrationError("provider-error")
+        }
         let object = IntegrationJSON.object(answer.body) ?? [:]
         if answer.status == 400 || answer.status == 401 {
             // OAuth error codes and scope names are not secret; they say why a provider refused the scopes.

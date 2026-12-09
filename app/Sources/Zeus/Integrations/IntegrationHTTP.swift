@@ -148,7 +148,9 @@ enum ProviderHTTP {
     static func error(_ answer: HTTPAnswer) -> IntegrationError? {
         switch answer.status {
         case 200 ..< 300: return nil
-        case 300 ..< 400: return IntegrationError("provider-error")
+        case 300 ..< 400:
+            IntegrationTrace.log("provider \(answer.status): redirect")
+            return IntegrationError("provider-error")
         case 401: return IntegrationError("needs-sign-in")
         case 403:
             IntegrationTrace.log("provider 403: \(refusalCodes(answer))")
@@ -156,6 +158,7 @@ enum ProviderHTTP {
         case 429: return .rateLimited(retryAfter(answer))
         default:
             if answer.header("retry-after") != nil { return .rateLimited(retryAfter(answer)) }
+            IntegrationTrace.log("provider \(answer.status): \(refusalCodes(answer))")
             return IntegrationError("provider-error")
         }
     }
@@ -202,18 +205,42 @@ final class AtlassianMCPClient {
         var request = URLRequest.json(resource, body: body, headers: headers)
         request.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
         let answer = try http.send(request, timeout: timeout, cancel: cancel)
-        if answer.status == 401 { throw Unauthorized() }
-        if let error = ProviderHTTP.error(answer) { throw error }
+        let label = method == "tools/call" ? "tools/call \((params["name"] as? String) ?? "-")" : method
+        if answer.status == 401 {
+            IntegrationTrace.log("\(label) 401: \(ProviderHTTP.refusalCodes(answer))")
+            throw Unauthorized()
+        }
+        if let error = ProviderHTTP.error(answer) {
+            IntegrationTrace.log("\(label) refused")
+            throw error
+        }
         if let new = answer.header("mcp-session-id"), method == "initialize" {
             lock.lock()
             sessionID = new
             lock.unlock()
         }
         if notification { return nil }
-        guard let message = Self.message(answer, id: id) else { throw IntegrationError("provider-error") }
-        if message["error"] != nil { throw IntegrationError("provider-error") }
-        guard let result = message["result"] as? [String: Any] else { throw IntegrationError("provider-error") }
+        guard let message = Self.message(answer, id: id) else {
+            IntegrationTrace.log("\(label): no message, content-type \(Self.contentKind(answer))")
+            throw IntegrationError("provider-error")
+        }
+        if let rpcError = message["error"] {
+            let code = (rpcError as? [String: Any]).flatMap { IntegrationJSON.int($0["code"]) }
+            IntegrationTrace.log("\(label): JSON-RPC error code \(code.map(String.init) ?? "-")")
+            throw IntegrationError("provider-error")
+        }
+        guard let result = message["result"] as? [String: Any] else {
+            IntegrationTrace.log("\(label): result is not an object")
+            throw IntegrationError("provider-error")
+        }
         return result
+    }
+
+    private static func contentKind(_ answer: HTTPAnswer) -> String {
+        let type = answer.header("content-type")?.lowercased() ?? ""
+        if type.contains("text/event-stream") { return "event-stream" }
+        if type.contains("json") { return "json" }
+        return type.isEmpty ? "none" : "other"
     }
 
     /// The JSON-RPC answer with this id, from a JSON body or an event stream.
@@ -283,9 +310,14 @@ final class AtlassianMCPClient {
         for item in (result["content"] as? [Any] ?? []).compactMap({ $0 as? [String: Any] }) where item["type"] as? String == "text" {
             guard let text = item["text"] as? String,
                   let value = try? JSONSerialization.jsonObject(with: Data(text.utf8), options: [.fragmentsAllowed])
-            else { throw IntegrationError("provider-error") }
+            else {
+                IntegrationTrace.log("tools/call \(operation.rawValue): text content is not JSON, length \((item["text"] as? String)?.count ?? 0)")
+                throw IntegrationError("provider-error")
+            }
             return .value(value)
         }
+        let kinds = (result["content"] as? [Any] ?? []).map { ($0 as? [String: Any])?["type"] as? String ?? "?" }
+        IntegrationTrace.log("tools/call \(operation.rawValue): no usable content, item types \(kinds.map { String($0.filter(\.isLetter).prefix(16)) }.prefix(6).joined(separator: ","))")
         throw IntegrationError("provider-error")
     }
 }
