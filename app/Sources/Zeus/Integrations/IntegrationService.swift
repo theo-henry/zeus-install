@@ -139,9 +139,9 @@ extension IntegrationBroker {
             throw IntegrationError("provider-error")
         }
         let sites: [[String: Any]] = siteList.compactMap { item in
-            guard let site = item as? [String: Any], let id = site["id"] as? String, let url = site["url"] as? String,
+            guard let site = item as? [String: Any], let id = AtlassianBinding.siteID(site), let url = site["url"] as? String,
                   url.hasPrefix("https://") else { return nil }
-            return ["cloudId": id, "name": IntegrationText.clean(site["name"] as? String ?? id), "url": IntegrationOAuth.trimmed(url)]
+            return ["cloudId": id, "name": IntegrationText.clean(site["name"] as? String ?? URL(string: url)?.host ?? id), "url": IntegrationOAuth.trimmed(url)]
         }
         var site: [String: Any]
         if let reconnect {
@@ -255,7 +255,7 @@ extension IntegrationBroker {
                     IntegrationTrace.log("check sites answer: \(IntegrationTrace.shape(sitesResult))")
                     throw IntegrationError("provider-error")
                 }
-                let cloudIDs = list.compactMap { ($0 as? [String: Any])?["id"] as? String }
+                let cloudIDs = list.compactMap { ($0 as? [String: Any]).flatMap(AtlassianBinding.siteID) }
                 guard account == connection.accountID, cloudIDs.contains(connection.cloudID) else { throw IntegrationError("needs-sign-in") }
             }
             connections.setState(connection.id, "ready", checked: true)

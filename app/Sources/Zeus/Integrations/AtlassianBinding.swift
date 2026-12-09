@@ -34,6 +34,10 @@ enum AtlassianBinding {
         if let list = value as? [Any] { return list }
         return (value as? [String: Any])?["resources"] as? [Any]
     }
+    /// The cloud id of one site item: v1 named it `id`; the v2 answer (seen live) has a camel-case field, `cloudId`, and no `name`.
+    static func siteID(_ site: [String: Any]) -> String? {
+        site["cloudId"] as? String ?? site["id"] as? String
+    }
     /// One page of `listJiraProjects`: Jira's page object holds `values`; the v2 server wraps lists in a named field
     /// (its sites answer uses `resources`), so `projects` and a bare list are accepted too.
     static func projectList(_ value: Any) -> [Any]? {
