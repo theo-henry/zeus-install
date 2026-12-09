@@ -493,6 +493,14 @@ check("a project page is values, projects or a bare list, and nothing else",
       && AtlassianBinding.projectList([["id": "1"]])?.count == 1 && AtlassianBinding.projectList(["items": []]) == nil)
 check("a site item names its cloud id as cloudId (seen live) or id", AtlassianBinding.siteID(["cloudId": "c", "url": "u"]) == "c"
       && AtlassianBinding.siteID(["id": "i"]) == "i" && AtlassianBinding.siteID(["url": "u"]) == nil)
+let grantedAlpha = JiraProjectRef(id: "10001", key: "ALPHA", name: "Alpha")
+check("an issue belongs to a granted project by project id, by project key, or by its issue key when the project object names neither",
+      AtlassianBinding.grantedProject(of: ["key": "ALPHA-1", "fields": ["project": ["id": "10001"]]], in: [grantedAlpha]) != nil
+      && AtlassianBinding.grantedProject(of: ["key": "ALPHA-1", "fields": ["project": ["key": "alpha"]]], in: [grantedAlpha]) != nil
+      && AtlassianBinding.grantedProject(of: ["key": "ALPHA-1", "fields": ["summary": "s"]], in: [grantedAlpha]) != nil
+      && AtlassianBinding.grantedProject(of: ["key": "BRAVO-1", "fields": ["project": ["id": "10001"]]], in: [grantedAlpha]) == nil
+      && AtlassianBinding.grantedProject(of: ["key": "BRAVO-1", "fields": [:]], in: [grantedAlpha]) == nil
+      && AtlassianBinding.grantedProject(of: ["key": "ALPHA-1", "fields": ["project": ["id": "99999"]]], in: [grantedAlpha]) == nil)
 let redirect = HTTPAnswer(status: 302, headers: ["location": "https://evil.example"], body: Data())
 check("a 3xx answer to a token request is refused", throwsCode("provider-error") { _ = try IntegrationOAuth.tokens(redirect) })
 check("a 3xx answer of the provider is provider-error", ProviderHTTP.error(redirect)?.code == "provider-error")

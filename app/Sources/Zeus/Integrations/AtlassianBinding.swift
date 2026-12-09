@@ -357,14 +357,31 @@ enum AtlassianBinding {
         return String(key[..<dash]).uppercased()
     }
 
+    /// The granted project that an issue belongs to. The project object of the issue names it by `id` or by `key`; the v2
+    /// search answer carries no `id` there (seen in run 10's trace), so a project object with no id and no key is judged by
+    /// the issue key alone. The issue key's project part must equal the granted project's key in every case.
+    static func grantedProject(of issue: [String: Any], in projects: [JiraProjectRef]) -> JiraProjectRef? {
+        let project = (issue["fields"] as? [String: Any])?["project"] as? [String: Any] ?? [:]
+        let part = projectPart((issue["key"] as? String ?? "").uppercased())
+        let found: JiraProjectRef?
+        if let id = project["id"] as? String {
+            found = projects.first { $0.id == id }
+        } else if let key = project["key"] as? String {
+            found = projects.first { $0.key.uppercased() == key.uppercased() }
+        } else {
+            found = projects.first { $0.key.uppercased() == part }
+        }
+        guard let found, part == found.key.uppercased() else { return nil }
+        return found
+    }
+
     /// The issue from `getJiraIssue` as the output of `jira_get_issue`, after the result check.
     static func issueOutput(_ issue: [String: Any], request: IssueRequest, grant: IntegrationGrant,
                             connection: IntegrationConnection, retrievedAt: String) throws -> [String: Any] {
         let fields = issue["fields"] as? [String: Any] ?? [:]
         let project = fields["project"] as? [String: Any] ?? [:]
         let returnedKey = (issue["key"] as? String ?? "").uppercased()
-        guard let projectID = project["id"] as? String, let granted = grant.jiraProjects.first(where: { $0.id == projectID }),
-              projectPart(returnedKey) == granted.key.uppercased() else {
+        guard let granted = grantedProject(of: issue, in: grant.jiraProjects) else {
             IntegrationTrace.log("issue refused as out-of-grant: issue \(IntegrationTrace.shape(.value(issue))), fields \(IntegrationTrace.shape(.value(fields))), project \(IntegrationTrace.shape(.value(project)))")
             throw IntegrationError("out-of-grant")
         }
@@ -439,25 +456,16 @@ enum AtlassianBinding {
     /// The answer of `searchJiraIssuesUsingJql` as the output of `jira_search`, after the result check.
     static func searchOutput(_ answer: [String: Any], request: SearchRequest, projects: [JiraProjectRef],
                              connection: IntegrationConnection, retrievedAt: String) throws -> [String: Any] {
-        let allowed = Set(projects.map(\.id))
         // An answer without an issues list is not an empty result: the answer does not parse (docs/integrations.md, errors).
         guard let issueList = answer["issues"] as? [Any] else {
             IntegrationTrace.log("search answer without an issues list: \(IntegrationTrace.shape(.value(answer)))")
             throw IntegrationError("provider-error")
         }
         let issues = issueList.compactMap { $0 as? [String: Any] }
-        for issue in issues {
-            let projectID = ((issue["fields"] as? [String: Any])?["project"] as? [String: Any])?["id"] as? String
-            guard let projectID, allowed.contains(projectID) else {
-                IntegrationTrace.log("search issue outside the grant or without a project id: \(IntegrationTrace.shape(.value(issue)))")
-                throw IntegrationError("provider-boundary-violation")
-            }
-            let key = (issue["key"] as? String ?? "").uppercased()
-            let expected = projects.first { $0.id == projectID }!.key.uppercased()
-            guard projectPart(key) == expected else {
-                IntegrationTrace.log("search issue key does not match its project: \(IntegrationTrace.shape(.value(issue)))")
-                throw IntegrationError("provider-boundary-violation")
-            }
+        for issue in issues where grantedProject(of: issue, in: projects) == nil {
+            let fields = issue["fields"] as? [String: Any] ?? [:]
+            IntegrationTrace.log("search issue outside the grant: issue \(IntegrationTrace.shape(.value(issue))), fields \(IntegrationTrace.shape(.value(fields))), project \(IntegrationTrace.shape(.value(fields["project"] ?? NSNull())))")
+            throw IntegrationError("provider-boundary-violation")
         }
         let shown = issues.prefix(request.maxResults)
         let list: [[String: Any]] = shown.map { issue in
