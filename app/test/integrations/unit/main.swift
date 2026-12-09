@@ -472,6 +472,7 @@ check("a missing iss is refused when the server sends it", throwsCode("provider-
     _ = try IntegrationOAuth.code(from: ["state": "s1", "code": "c1"], state: "s1", endpoints: endpointsIss)
 })
 check("a missing read scope is refused", !AtlassianBinding.hasReadScopes(["read:jira:agent-interface", "search:jira:agent-interface", "offline_access"])
+      && !AtlassianBinding.hasReadScopes(["read:jira:agent-interface", "search:jira:agent-interface", "read:me", "offline_access"])
       && AtlassianBinding.hasReadScopes(AtlassianBinding.readScopes + ["write:jira-work"])
       && !AtlassianBinding.hasReadScopes(["read:jira-work", "read:jira-user", "offline_access"]))
 let tracedShape = IntegrationTrace.shape(.value(["account_id": "SENTINEL-acct", "email": "x@standin.test", "sites": [["id": "SENTINEL-site"]],
