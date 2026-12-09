@@ -49,7 +49,9 @@ enum IntegrationTrace {
             let names = object.keys.sorted().prefix(12).map { key in
                 key.count <= 24 && !key.isEmpty && key.allSatisfy { $0.isASCII && ($0.isLowercase || $0 == "_") } ? key : "?"
             }
-            return "object(\(object.count)){" + names.joined(separator: ",") + "}"
+            let own = "object(\(object.count)){" + names.joined(separator: ",") + "}"
+            if depth == 0, object.count == 1, let inner = object["data"] { return own + " of " + outline(inner, depth: 1) }
+            return own
         }
         if let list = value as? [Any] {
             guard let first = list.first, depth == 0 else { return "list(\(list.count))" }

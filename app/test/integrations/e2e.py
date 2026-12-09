@@ -515,6 +515,11 @@ for shape in ("missing-getJiraIssue", "extra-required-arg"):
     standin.scenario(toolShape="ok")
     request_id = post({"type": "integration-check", "connection": connection})
     check(f"a check with the right tools makes the connection ready again ({shape})", (result(tab1, request_id) or {}).get("ok"))
+# The real v2 server wraps tool answers in a one-field data object: the check must read the account and the sites inside it.
+standin.scenario(envelope=True)
+request_id = post({"type": "integration-check", "connection": connection})
+check("a check reads the account and the sites inside a data envelope", (result(tab1, request_id) or {}).get("ok"))
+standin.scenario(envelope=False)
 # A free-text `error` of a non-403 refusal (a 500 here) holds an issue key and a site host: neither may reach the trace.
 standin.scenario(next={"status": 500, "body": {"error": "Issue ALPHA-1 is not visible on alpha.standin.test"}})
 _, error = tool(tab1, "jira_get_issue", {"connection": connection, "issue": "ALPHA-1"})

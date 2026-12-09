@@ -37,6 +37,7 @@ SCENARIO_DEFAULTS = {
     "toolShape": "ok",
     "ignoreProjectFilter": False,
     "projectsAnswer": "ok",
+    "envelope": False,
 }
 
 USERS = {
@@ -498,11 +499,13 @@ class Handler(BaseHTTPRequestHandler):
         visible = VISIBLE[user["account_id"]]
         if name in WRITE_TOOLS:
             return {"ok": True}
+        # The real v2 server answers atlassianUserInfo inside a one-field data object.
+        envelope = (lambda value: {"data": value}) if state.scenario["envelope"] else (lambda value: value)
         if name == "atlassianUserInfo":
-            return dict(user)
+            return envelope(dict(user))
         if name == "getAccessibleAtlassianResources":
             with state.lock:
-                return [dict(site, scopes=READ_SCOPES.split()) for site in state.sites()]
+                return envelope([dict(site, scopes=READ_SCOPES.split()) for site in state.sites()])
         if arguments.get("cloudId") not in [site["id"] for site in SITES.values()]:
             return None
         if name == "executeRead":

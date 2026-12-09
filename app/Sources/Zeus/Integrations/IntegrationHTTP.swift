@@ -304,6 +304,13 @@ final class AtlassianMCPClient {
         case toolError
     }
 
+    /// The Atlassian v2 server wraps a tool's answer in a one-field `data` object (seen in the answer of `atlassianUserInfo`);
+    /// the binding reads the answer inside it. Only that exact envelope is removed, once.
+    static func unwrapEnvelope(_ value: Any) -> Any {
+        if let object = value as? [String: Any], object.count == 1, let inner = object["data"] { return inner }
+        return value
+    }
+
     /// Calls one of the five operations. The result is `structuredContent`, else the first text content parsed as JSON.
     func call(_ operation: AtlassianOperation, _ arguments: [String: Any], token: String, timeout: TimeInterval = 30,
               cancel: HTTPCancel? = nil) throws -> ToolResult {
@@ -313,7 +320,7 @@ final class AtlassianMCPClient {
         let result = try rpc("tools/call", params: ["name": operation.rawValue, "arguments": arguments], token: token,
                              timeout: timeout, cancel: cancel) ?? [:]
         if IntegrationJSON.bool(result["isError"]) == true { return .toolError }
-        if let structured = result["structuredContent"] { return .value(structured) }
+        if let structured = result["structuredContent"] { return .value(Self.unwrapEnvelope(structured)) }
         for item in (result["content"] as? [Any] ?? []).compactMap({ $0 as? [String: Any] }) where item["type"] as? String == "text" {
             guard let text = item["text"] as? String,
                   let value = try? JSONSerialization.jsonObject(with: Data(text.utf8), options: [.fragmentsAllowed])
@@ -321,7 +328,7 @@ final class AtlassianMCPClient {
                 IntegrationTrace.log("tools/call \(operation.rawValue): text content is not JSON, length \((item["text"] as? String)?.count ?? 0)")
                 throw IntegrationError("provider-error")
             }
-            return .value(value)
+            return .value(Self.unwrapEnvelope(value))
         }
         let kinds = (result["content"] as? [Any] ?? []).map { ($0 as? [String: Any])?["type"] as? String ?? "?" }
         IntegrationTrace.log("tools/call \(operation.rawValue): no usable content, item types \(kinds.map { String($0.filter(\.isLetter).prefix(16)) }.prefix(6).joined(separator: ","))")
