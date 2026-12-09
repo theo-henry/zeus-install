@@ -126,11 +126,18 @@ extension IntegrationBroker {
         guard AtlassianBinding.toolShapeIsValid(try mcpCall { try mcp.listTools(token: tokens.access) }) else {
             throw IntegrationError("provider-changed")
         }
-        guard case let .value(userValue) = try mcpCall({ try mcp.call(.userInfo, [:], token: tokens.access) }),
+        let userResult = try mcpCall { try mcp.call(.userInfo, [:], token: tokens.access) }
+        guard case let .value(userValue) = userResult,
               let user = userValue as? [String: Any], let accountID = user["account_id"] as? String ?? user["accountId"] as? String
-        else { throw IntegrationError("provider-error") }
-        guard case let .value(sitesValue) = try mcpCall({ try mcp.call(.resources, [:], token: tokens.access) }),
-              let siteList = sitesValue as? [Any] else { throw IntegrationError("provider-error") }
+        else {
+            IntegrationTrace.log("user info answer: \(IntegrationTrace.shape(userResult))")
+            throw IntegrationError("provider-error")
+        }
+        let sitesResult = try mcpCall { try mcp.call(.resources, [:], token: tokens.access) }
+        guard case let .value(sitesValue) = sitesResult, let siteList = sitesValue as? [Any] else {
+            IntegrationTrace.log("sites answer: \(IntegrationTrace.shape(sitesResult))")
+            throw IntegrationError("provider-error")
+        }
         let sites: [[String: Any]] = siteList.compactMap { item in
             guard let site = item as? [String: Any], let id = site["id"] as? String, let url = site["url"] as? String,
                   url.hasPrefix("https://") else { return nil }

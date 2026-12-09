@@ -190,6 +190,7 @@ enum IntegrationOAuth {
         }
         if answer.status == 429 { throw IntegrationError.rateLimited(ProviderHTTP.retryAfter(answer)) }
         guard answer.status == 200, let access = object["access_token"] as? String, !access.isEmpty else {
+            IntegrationTrace.log("token answer \(answer.status) without an access token")
             throw IntegrationError("provider-error")
         }
         let expires = IntegrationJSON.int(object["expires_in"]) ?? 3600

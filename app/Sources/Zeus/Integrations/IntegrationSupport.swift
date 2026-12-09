@@ -35,6 +35,27 @@ struct IntegrationConfig {
 enum IntegrationTrace {
     static var sink: (String) -> Void = { _ in }
     static func log(_ message: String) { sink("integrations: " + message) }
+
+    /// The outline of a tool answer for a trace: kinds and field names only, never a value, because the values are the
+    /// account's own data. A field name is cut to identifier characters.
+    static func shape(_ result: AtlassianMCPClient.ToolResult) -> String {
+        guard case let .value(value) = result else { return "tool error" }
+        return outline(value, depth: 0)
+    }
+
+    private static func outline(_ value: Any, depth: Int) -> String {
+        if let object = value as? [String: Any] {
+            let names = object.keys.sorted().prefix(12).map { String($0.filter { $0.isLetter || $0.isNumber || $0 == "_" }.prefix(24)) }
+            return "object{" + names.joined(separator: ",") + "}"
+        }
+        if let list = value as? [Any] {
+            guard let first = list.first, depth == 0 else { return "list(\(list.count))" }
+            return "list(\(list.count)) of " + outline(first, depth: 1)
+        }
+        if value is String { return "string" }
+        if value is NSNumber { return "number" }
+        return "other"
+    }
 }
 
 /// The providers that release builds offer (docs/integrations.md, "Provider release gate"). A provider is added only when
