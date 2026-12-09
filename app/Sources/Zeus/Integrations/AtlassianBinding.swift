@@ -71,7 +71,7 @@ enum AtlassianBinding {
     /// The tools of the adapter and their capability.
     static let tools: [String: String] = ["jira_get_issue": "jira.read", "jira_search": "jira.read"]
 
-    /// The token grants each read scope of the binding (it can grant more: "Read only in Zeus").
+    /// The token grants each Jira scope of the binding (it can grant more: "Read only in Zeus"); Confluence is checked apart.
     static func hasReadScopes(_ granted: [String]) -> Bool { jiraScopes.allSatisfy(granted.contains) }
     static func hasConfluenceScopes(_ granted: [String]) -> Bool { confluenceScopes.allSatisfy(granted.contains) }
 
@@ -248,16 +248,24 @@ enum AtlassianBinding {
                                            maxResults: integer(arguments, "maxResults", min: 1, max: 20, default: 10))
     }
 
-    /// A page link must be on the connection's site and in a granted space before any call; an id is checked on the result.
-    static func precheck(_ request: ConfluencePageRequest, grant: IntegrationGrant, siteURL: String) throws {
-        if request.page.allSatisfy({ $0.isASCII && $0.isNumber }) { return }
-        guard let link = URLComponents(string: request.page), link.scheme == "https",
-              let site = URLComponents(string: siteURL), link.host?.lowercased() == site.host?.lowercased(), link.port == nil
-        else { throw IntegrationError.invalid("page", "must be a page ID or a link on the connected site") }
-        let parts = link.path.split(separator: "/").map(String.init)
-        guard parts.count >= 3, parts[0] == "wiki", parts[1] == "spaces",
-              grant.confluenceSpaces.contains(where: { $0.key.lowercased() == parts[2].lowercased() })
-        else { throw IntegrationError("out-of-grant") }
+    /// The page ID to read, before any call. A link must be an https link on the connection's site of the form
+    /// `/wiki/spaces/<key>/pages/<id>/...` in a granted space, and only its ID is sent, so the link's path cannot lead elsewhere.
+    /// A grant with no space reads no page. An ID is checked on the result, as the page's space is not known before the call.
+    static func pageID(_ request: ConfluencePageRequest, grant: IntegrationGrant, siteURL: String) throws -> String {
+        guard !grant.confluenceSpaces.isEmpty else { throw IntegrationError("out-of-grant") }
+        func isID(_ text: String) -> Bool { !text.isEmpty && text.allSatisfy { $0.isASCII && $0.isNumber } }
+        if isID(request.page) { return request.page }
+        let wrong = IntegrationError.invalid("page", "must be a page ID or a link on the connected site")
+        guard !request.page.contains("%"), let link = URLComponents(string: request.page), link.scheme == "https",
+              let site = URLComponents(string: siteURL), link.host?.lowercased() == site.host?.lowercased(), link.port == nil,
+              link.user == nil, link.password == nil
+        else { throw wrong }
+        let parts = link.path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count >= 6, parts[0].isEmpty, parts[1] == "wiki", parts[2] == "spaces", parts[4] == "pages", isID(parts[5]),
+              !parts.contains(where: { $0 == "." || $0 == ".." })
+        else { throw wrong }
+        guard grant.confluenceSpaces.contains(where: { $0.key.lowercased() == parts[3].lowercased() }) else { throw IntegrationError("out-of-grant") }
+        return parts[5]
     }
 
     /// The Confluence spaces of a grant that the search may read; `out-of-grant` without a provider call.

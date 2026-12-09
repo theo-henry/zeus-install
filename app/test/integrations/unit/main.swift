@@ -666,20 +666,29 @@ check("a Confluence search of a space outside the grant is out-of-grant", throws
 check("a Confluence search with no granted space is out-of-grant", throwsCode("out-of-grant") {
     _ = try AtlassianBinding.precheck(searchAll, grant: grantA)
 })
-func pagePrecheck(_ page: String) throws {
-    try AtlassianBinding.precheck(AtlassianBinding.confluencePageRequest(["connection": "c-0123456789abcdef", "page": page]),
-                                  grant: spacesGrant, siteURL: "https://alpha.standin.test")
+func pageID(_ page: String, grant: IntegrationGrant = spacesGrant) throws -> String {
+    try AtlassianBinding.pageID(AtlassianBinding.confluencePageRequest(["connection": "c-0123456789abcdef", "page": page]),
+                                grant: grant, siteURL: "https://alpha.standin.test")
 }
-check("a page ID passes the page pre-check", (try? pagePrecheck("123456")) != nil)
-check("a page link of a granted space on the site passes", (try? pagePrecheck("https://alpha.standin.test/wiki/spaces/OPS/pages/123456/Handbook")) != nil)
+let handbook = "https://alpha.standin.test/wiki/spaces/OPS/pages/123456/Handbook"
+check("a page ID is sent as it is", (try? pageID("123456")) == "123456")
+check("a page link of a granted space on the site gives its page ID", (try? pageID(handbook)) == "123456")
 check("a page link on another site is invalid-arguments", throwsCode("invalid-arguments") {
-    try pagePrecheck("https://other.standin.test/wiki/spaces/OPS/pages/123456/Handbook")
+    _ = try pageID("https://other.standin.test/wiki/spaces/OPS/pages/123456/Handbook")
 })
 check("a page link of an unshared space is out-of-grant", throwsCode("out-of-grant") {
-    try pagePrecheck("https://alpha.standin.test/wiki/spaces/HR/pages/123456/Handbook")
+    _ = try pageID("https://alpha.standin.test/wiki/spaces/HR/pages/123456/Handbook")
 })
-check("a page that is neither an ASCII ID nor a link is invalid-arguments", throwsCode("invalid-arguments") { try pagePrecheck("١٢٣٤٥٦") }
-      && throwsCode("invalid-arguments") { try pagePrecheck("123456/../../x") })
+check("a page link that climbs out of its space is invalid-arguments", throwsCode("invalid-arguments") {
+    _ = try pageID("https://alpha.standin.test/wiki/spaces/OPS/pages/123456/../../../HR/pages/9")
+} && throwsCode("invalid-arguments") {
+    _ = try pageID("https://alpha.standin.test/wiki/spaces/OPS/pages/123456/%2e%2e/%2e%2e/spaces/HR/pages/9")
+} && throwsCode("invalid-arguments") {
+    _ = try pageID("https://alpha.standin.test/wiki/spaces/OPS/../spaces/HR/pages/9")
+})
+check("a grant with no space reads no page, by ID or link", throwsCode("out-of-grant") { _ = try pageID("123456", grant: grantA) }
+      && throwsCode("out-of-grant") { _ = try pageID(handbook, grant: grantA) })
+check("a page that is not an ASCII ID or a link is invalid-arguments", throwsCode("invalid-arguments") { _ = try pageID("\u{0661}\u{0662}\u{0663}") })
 check("the model cannot pass CQL to Confluence search", throwsCode("invalid-arguments") {
     _ = try AtlassianBinding.confluenceSearchRequest(["connection": "c-0123456789abcdef", "text": "invoice", "cql": "space = OPS"])
 })
@@ -869,8 +878,11 @@ if let entry = signInBroker.readRegistry().1?.connection(connectedID) {
     oldConnection.grantedScopes = AtlassianBinding.jiraScopes
     check("a connection without the Confluence scopes needs a Reconnect for spaces", throwsCode("approval-needed") { _ = try signInBroker.confluenceSpaces(oldConnection) })
     check("the same connection still lists its Jira projects", (try? signInBroker.resources(oldConnection)) != nil)
+    let afterRefusal = signInBroker.connections.state(oldConnection, connecting: false).state
+    check("a refused space list leaves the connection state that lets Jira tool calls through (\(afterRefusal))",
+          !["needs-sign-in", "provider-changed", "approval-needed"].contains(afterRefusal))
     let pageAnswer = try? signInBroker.connections.withAccess(entry, confluence: true) { client, token in
-        try client.confluencePage(cloudID: entry.cloudID, page: "123456", token: token)
+        try client.confluencePage(cloudID: entry.cloudID, pageID: "123456", token: token)
     }
     let searchAnswer = try? signInBroker.connections.withAccess(entry, confluence: true) { client, token in
         try client.confluenceSearch(cloudID: entry.cloudID,
@@ -915,6 +927,7 @@ check("429 without Retry-After waits 60 seconds", ProviderHTTP.error(answer(429)
 check("500 is provider-error", ProviderHTTP.error(answer(500))?.code == "provider-error")
 check("200 is no error", ProviderHTTP.error(answer(200)) == nil)
 check("each code has its contract message", IntegrationError("channel-stale").message == "Integrations need a new chat tab."
+      && IntegrationError("reconnect-needed").message == "Zeus needs one Reconnect in Settings > Integrations before it can read Confluence."
       && IntegrationError("policy-changed").message == "Access changed while Zeus read Jira. Zeus returned nothing."
       && IntegrationError.invalid("issue", "has the wrong form").message == "issue: has the wrong form."
       && IntegrationError.notFound("ALPHA-5").message == "Jira found no issue ALPHA-5 that this account can see.")

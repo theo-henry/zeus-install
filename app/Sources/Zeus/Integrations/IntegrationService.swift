@@ -352,7 +352,9 @@ extension IntegrationBroker {
             connections.setState(connection.id, "ready", checked: true)
             return result
         } catch let error as IntegrationError {
-            connections.record(connection.id, error: error)
+            // A Confluence refusal (the administrator blocks Confluence, or its service changed) must not stop Jira reads,
+            // which the broker refuses for a connection in these states.
+            if error.code != "approval-needed" && error.code != "provider-changed" { connections.record(connection.id, error: error) }
             throw error
         }
     }

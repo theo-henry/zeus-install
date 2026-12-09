@@ -315,13 +315,13 @@ final class ConnectionRuntimes {
                 }
                 if confluence {
                     // A connection made before Confluence was offered lacks its scopes: it needs one Reconnect, and Jira is not affected.
-                    guard AtlassianBinding.hasConfluenceScopes(connection.grantedScopes) else { throw IntegrationError("approval-needed") }
+                    guard AtlassianBinding.hasConfluenceScopes(connection.grantedScopes) else { throw IntegrationError("reconnect-needed") }
                     lock.lock()
                     let confluenceChecked = runtime.confluenceChecked
                     lock.unlock()
                     if !confluenceChecked {
                         guard AtlassianBinding.toolShapeIsValid(try client.listTools(token: token), confluence: true) else {
-                            throw IntegrationError("provider-changed")
+                            throw IntegrationError("confluence-changed")
                         }
                         lock.lock()
                         runtime.confluenceChecked = true

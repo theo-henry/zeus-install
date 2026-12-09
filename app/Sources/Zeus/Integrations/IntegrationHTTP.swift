@@ -298,9 +298,9 @@ final class AtlassianMCPClient {
         return tools
     }
 
-    func confluencePage(cloudID: String, page: String, token: String, cancel: HTTPCancel? = nil) throws -> ToolResult {
-        let selector = page.allSatisfy { $0.isASCII && $0.isNumber } ? "contentId" : "contentUrl"
-        return try call(.getPage, ["cloudId": cloudID, selector: page, "detail": "full", "content_format": "markdown"],
+    /// Reads a page by its ID; `AtlassianBinding.pageID` has already taken the ID out of a link.
+    func confluencePage(cloudID: String, pageID: String, token: String, cancel: HTTPCancel? = nil) throws -> ToolResult {
+        try call(.getPage, ["cloudId": cloudID, "contentId": pageID, "detail": "full", "content_format": "markdown"],
                         token: token, cancel: cancel)
     }
 

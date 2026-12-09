@@ -556,7 +556,7 @@ class Handler(BaseHTTPRequestHandler):
             return envelope(next((page for page in PAGES if arguments.get("contentId") == page["id"]
                                   or arguments.get("contentUrl") == page["url"]), None))
         if name == "searchConfluence":
-            if arguments.get("cql") != 'space in ("OPS") AND text ~ "invoice" ORDER BY lastmodified DESC':
+            if "limit" not in arguments or arguments.get("cql") != 'space in ("OPS") AND text ~ "invoice" ORDER BY lastmodified DESC':
                 return None
             return envelope({"results": PAGES[:int(arguments.get("limit", 10))]})
         if name == "getJiraIssue":
