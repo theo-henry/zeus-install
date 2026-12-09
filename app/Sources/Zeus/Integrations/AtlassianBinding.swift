@@ -444,10 +444,16 @@ enum AtlassianBinding {
         let issues = issueList.compactMap { $0 as? [String: Any] }
         for issue in issues {
             let projectID = ((issue["fields"] as? [String: Any])?["project"] as? [String: Any])?["id"] as? String
-            guard let projectID, allowed.contains(projectID) else { throw IntegrationError("provider-boundary-violation") }
+            guard let projectID, allowed.contains(projectID) else {
+                IntegrationTrace.log("search issue outside the grant or without a project id: \(IntegrationTrace.shape(.value(issue)))")
+                throw IntegrationError("provider-boundary-violation")
+            }
             let key = (issue["key"] as? String ?? "").uppercased()
             let expected = projects.first { $0.id == projectID }!.key.uppercased()
-            guard projectPart(key) == expected else { throw IntegrationError("provider-boundary-violation") }
+            guard projectPart(key) == expected else {
+                IntegrationTrace.log("search issue key does not match its project: \(IntegrationTrace.shape(.value(issue)))")
+                throw IntegrationError("provider-boundary-violation")
+            }
         }
         let shown = issues.prefix(request.maxResults)
         let list: [[String: Any]] = shown.map { issue in

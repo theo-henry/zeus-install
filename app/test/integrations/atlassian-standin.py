@@ -519,6 +519,10 @@ class Handler(BaseHTTPRequestHandler):
             page = values[start:start + count]
             if state.scenario["projectsAnswer"] == "wrapped":
                 return {"projects": page}
+            if state.scenario["projectsAnswer"] == "noids":
+                return {"projects": [{"name": "no id"}]}
+            if state.scenario["projectsAnswer"] == "full":
+                return {"projects": [dict(PROJECTS[sorted(visible)[0]], id=str(20000 + i), key="FULL%d" % i) for i in range(50)]}
             if state.scenario["projectsAnswer"] == "unknown":
                 return {"items": page}
             return {"values": page, "startAt": start, "maxResults": count, "total": len(values), "isLast": start + count >= len(values)}

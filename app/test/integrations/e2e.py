@@ -367,6 +367,16 @@ request_id = post({"type": "integration-resources", "connection": connection})
 unknown = event(tab1, lambda item: item.get("type") == "integration-resources" and item.get("requestId") == request_id)
 check("a project list without a values or projects list is provider-error, not an empty list",
       unknown and (unknown.get("error") or {}).get("code") == "provider-error" and not unknown.get("jiraProjects"))
+standin.scenario(projectsAnswer="noids")
+request_id = post({"type": "integration-resources", "connection": connection})
+noids = event(tab1, lambda item: item.get("type") == "integration-resources" and item.get("requestId") == request_id)
+check("project items without an id and key are provider-error, not an empty list",
+      noids and (noids.get("error") or {}).get("code") == "provider-error" and not noids.get("jiraProjects"))
+standin.scenario(projectsAnswer="full")
+request_id = post({"type": "integration-resources", "connection": connection})
+full = event(tab1, lambda item: item.get("type") == "integration-resources" and item.get("requestId") == request_id)
+check("a full page without isLast or total says that more projects may exist",
+      full and len(full.get("jiraProjects") or []) == 50 and full.get("truncated") is True)
 standin.scenario(projectsAnswer="ok")
 request_id = post({"type": "integration-grant", "connection": connection, "project": "acme", "jiraProjects": ["10001"]})
 check("the grant sheet shows", press(0, "grant"))

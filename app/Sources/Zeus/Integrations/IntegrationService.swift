@@ -150,7 +150,7 @@ extension IntegrationBroker {
             }
             site = same
         } else if sites.isEmpty {
-            IntegrationTrace.log("sites answer without a usable site: \(IntegrationTrace.shape(sitesResult)) with \(siteList.count) items")
+            IntegrationTrace.log("sites answer without a usable site: \(IntegrationTrace.shape(.value(siteList))) with \(siteList.count) items")
             throw IntegrationError("no-site")
         } else if sites.count == 1 {
             site = sites[0]
@@ -281,7 +281,7 @@ extension IntegrationBroker {
                     }
                     let object = page as? [String: Any] ?? [:]
                     guard let list = AtlassianBinding.projectList(page) else {
-                        IntegrationTrace.log("project list answer without values: \(IntegrationTrace.shape(pageResult))")
+                        IntegrationTrace.log("project list answer without a values or projects list: \(IntegrationTrace.shape(pageResult))")
                         throw IntegrationError("provider-error")
                     }
                     let values = list.compactMap { item -> JiraProjectRef? in
@@ -290,9 +290,17 @@ extension IntegrationBroker {
                         return JiraProjectRef(id: id, key: IntegrationText.clean(key),
                                               name: IntegrationText.clean(project["name"] as? String ?? key))
                     }
+                    // A page whose items all lack an id or key is a changed shape, not an empty project list.
+                    if !list.isEmpty && values.isEmpty {
+                        IntegrationTrace.log("project list items without id and key: \(IntegrationTrace.shape(.value(list)))")
+                        throw IntegrationError("provider-error")
+                    }
                     projects += values
                     let total = IntegrationJSON.int(object["total"])
-                    let last = IntegrationJSON.bool(object["isLast"]) ?? (values.count < 50 || (total.map { startAt + values.count >= $0 } ?? true))
+                    let isLast = IntegrationJSON.bool(object["isLast"])
+                    // Without isLast and total a full page cannot be told from the last one: say more may exist.
+                    if isLast == nil && total == nil && list.count >= 50 { return (projects, true) }
+                    let last = isLast ?? (values.count < 50 || (total.map { startAt + values.count >= $0 } ?? true))
                     if last || values.isEmpty { return (projects, false) }
                     if projects.count >= 500 { return (Array(projects.prefix(500)), true) }
                     startAt += values.count
