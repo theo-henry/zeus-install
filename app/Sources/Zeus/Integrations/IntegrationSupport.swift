@@ -140,6 +140,7 @@ struct IntegrationError: Error, Equatable {
         case "provider-changed": return "Atlassian changed its service. Update the Zeus app."
         case "unknown-tool": return "Zeus has no such integration tool."
         case "reconnect-needed": return "Zeus needs one Reconnect in Settings > Integrations before it can read Confluence."
+        case "confluence-blocked": return "The Atlassian administrator has not allowed Zeus to read Confluence."
         case "confluence-changed": return "Atlassian changed its Confluence service. Update the Zeus app."
         case "out-of-grant": return "This Jira project or Confluence space is not shared with this Zeus project."
         case "offline": return "Zeus cannot reach Atlassian. Check the network."

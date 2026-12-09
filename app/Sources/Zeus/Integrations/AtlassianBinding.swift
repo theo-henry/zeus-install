@@ -256,7 +256,7 @@ enum AtlassianBinding {
         func isID(_ text: String) -> Bool { !text.isEmpty && text.allSatisfy { $0.isASCII && $0.isNumber } }
         if isID(request.page) { return request.page }
         let wrong = IntegrationError.invalid("page", "must be a page ID or a link on the connected site")
-        guard !request.page.contains("%"), let link = URLComponents(string: request.page), link.scheme == "https",
+        guard let link = URLComponents(string: request.page), link.scheme == "https",
               let site = URLComponents(string: siteURL), link.host?.lowercased() == site.host?.lowercased(), link.port == nil,
               link.user == nil, link.password == nil
         else { throw wrong }

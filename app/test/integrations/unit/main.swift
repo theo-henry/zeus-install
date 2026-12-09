@@ -679,6 +679,8 @@ check("a page link on another site is invalid-arguments", throwsCode("invalid-ar
 check("a page link of an unshared space is out-of-grant", throwsCode("out-of-grant") {
     _ = try pageID("https://alpha.standin.test/wiki/spaces/HR/pages/123456/Handbook")
 })
+check("a page link with an escaped title and granted space gives its page ID",
+      (try? pageID("https://alpha.standin.test/wiki/spaces/OPS/pages/123456/Q%26A+caf%C3%A9")) == "123456")
 check("a page link that climbs out of its space is invalid-arguments", throwsCode("invalid-arguments") {
     _ = try pageID("https://alpha.standin.test/wiki/spaces/OPS/pages/123456/../../../HR/pages/9")
 } && throwsCode("invalid-arguments") {
@@ -881,6 +883,11 @@ if let entry = signInBroker.readRegistry().1?.connection(connectedID) {
     let afterRefusal = signInBroker.connections.state(oldConnection, connecting: false).state
     check("a refused space list leaves the connection state that lets Jira tool calls through (\(afterRefusal))",
           !["needs-sign-in", "provider-changed", "approval-needed"].contains(afterRefusal))
+    setStandinScenario(["next": ["status": 403]])
+    check("a 403 on the space list is confluence-blocked", throwsCode("confluence-blocked") { _ = try signInBroker.confluenceSpaces(entry) })
+    let afterBlock = signInBroker.connections.state(entry, connecting: false).state
+    check("a blocked space list leaves the connection state that lets Jira tool calls through (\(afterBlock))",
+          !["needs-sign-in", "provider-changed", "approval-needed"].contains(afterBlock))
     let pageAnswer = try? signInBroker.connections.withAccess(entry, confluence: true) { client, token in
         try client.confluencePage(cloudID: entry.cloudID, pageID: "123456", token: token)
     }
