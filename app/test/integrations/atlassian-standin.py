@@ -480,7 +480,9 @@ class Handler(BaseHTTPRequestHandler):
                 time.sleep(float(effect["delay"]))
             elif effect.get("status"):
                 headers = {"Retry-After": str(effect["retryAfter"])} if effect.get("retryAfter") else {}
-                return self.send_json(int(effect["status"]), {"error": "scenario"}, headers)
+                if effect.get("wwwAuthenticate"):
+                    headers["WWW-Authenticate"] = effect["wwwAuthenticate"]
+                return self.send_json(int(effect["status"]), effect.get("body", {"error": "scenario"}), headers)
         try:
             value = self.call(name, arguments, user)
         except JQLError as error:

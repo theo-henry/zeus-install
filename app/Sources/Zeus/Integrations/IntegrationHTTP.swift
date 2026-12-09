@@ -123,6 +123,27 @@ enum ProviderHTTP {
         return 60
     }
 
+    /// Only code-like words of a refusal: the `error` and `scope` parameters of `WWW-Authenticate` and a JSON body's string
+    /// `error` or `code`, each cut to the characters of an OAuth code. Free text of the body can hold an issue key, a site,
+    /// or an e-mail address and never reaches the trace.
+    static func refusalCodes(_ answer: HTTPAnswer) -> String {
+        func code(_ value: String) -> String { String(value.filter { $0.isASCII && ($0.isLetter || $0.isNumber || "_.:- ".contains($0)) }.prefix(120)) }
+        var parts: [String] = []
+        if let header = answer.header("www-authenticate") {
+            for name in ["error", "scope"] {
+                if let range = header.range(of: name + "=\"") {
+                    parts.append(name + "=" + code(String(header[range.upperBound...].prefix { $0 != "\"" })))
+                }
+            }
+        }
+        if let object = IntegrationJSON.object(answer.body) {
+            for name in ["error", "code"] {
+                if let value = object[name] as? String { parts.append("body." + name + "=" + code(value)) }
+            }
+        }
+        return parts.isEmpty ? "-" : parts.joined(separator: " ")
+    }
+
     /// The error of an answer that is not a success, or nil.
     static func error(_ answer: HTTPAnswer) -> IntegrationError? {
         switch answer.status {
@@ -130,9 +151,7 @@ enum ProviderHTTP {
         case 300 ..< 400: return IntegrationError("provider-error")
         case 401: return IntegrationError("needs-sign-in")
         case 403:
-            // The provider's reason is not secret and tells an admin block from a scope refusal.
-            let reason = String(decoding: answer.body.prefix(200), as: UTF8.self).replacingOccurrences(of: "\n", with: " ")
-            IntegrationTrace.log("provider 403: \(reason)")
+            IntegrationTrace.log("provider 403: \(refusalCodes(answer))")
             return IntegrationError("approval-needed")
         case 429: return .rateLimited(retryAfter(answer))
         default:

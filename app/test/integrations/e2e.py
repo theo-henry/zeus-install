@@ -515,9 +515,14 @@ for shape in ("missing-getJiraIssue", "extra-required-arg"):
     standin.scenario(toolShape="ok")
     request_id = post({"type": "integration-check", "connection": connection})
     check(f"a check with the right tools makes the connection ready again ({shape})", (result(tab1, request_id) or {}).get("ok"))
-standin.scenario(next={"status": 403})
+# The refusal body has free text with an issue key, an e-mail address and a sentinel: only its codes may reach the trace.
+standin.scenario(next={"status": 403, "wwwAuthenticate": 'Bearer error="insufficient_scope", scope="read:jira:agent-interface"',
+                       "body": {"error": "insufficient_scope", "message": "SENTINEL ALPHA-1 a@standin.test Test User A"}})
 _, error = tool(tab1, "jira_get_issue", {"connection": connection, "issue": "ALPHA-1"})
 check("HTTP 403 is approval-needed", error and error["code"] == "approval-needed")
+check("the trace names the codes of a 403 and none of its free text",
+      "provider 403: error=insufficient_scope scope=read:jira:agent-interface body.error=insufficient_scope" in trace()
+      and "SENTINEL ALPHA-1" not in trace())
 request_id = post({"type": "integration-check", "connection": connection})
 result(tab1, request_id)
 
