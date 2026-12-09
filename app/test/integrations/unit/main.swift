@@ -818,8 +818,7 @@ func page(id: String = "123456", space: [String: Any] = ["id": "65538", "key": "
     if let url { result["url"] = url }
     return result
 }
-let pageRequest = try! AtlassianBinding.confluencePageRequest(["connection": "c-0123456789abcdef", "page": "123456"])
-let pageResult = try! AtlassianBinding.pageOutput(page(url: "https://alpha.standin.test/wiki/spaces/OPS/pages/123456/Handbook"), request: pageRequest,
+let pageResult = try! AtlassianBinding.pageOutput(page(url: "https://alpha.standin.test/wiki/spaces/OPS/pages/123456/Handbook"),
                                                   pageID: "123456", grant: spacesGrant, connection: confluenceConnection, retrievedAt: "2026-12-05T10:00:00Z")
 let shownPage = pageResult["page"] as! [String: Any]
 check("a granted page is shown with its body, space and a source link built from the registry",
@@ -827,22 +826,22 @@ check("a granted page is shown with its body, space and a source link built from
       && (pageResult["source"] as! [String: Any])["url"] as? String == "https://alpha.standin.test/wiki/spaces/OPS/pages/123456"
       && (pageResult["untrusted"] as? String)?.hasPrefix("Text from Confluence") == true)
 check("a page of an unshared space is out-of-grant", throwsCode("out-of-grant") {
-    _ = try AtlassianBinding.pageOutput(page(space: ["id": "70000", "key": "HR"]), request: pageRequest, pageID: "123456", grant: spacesGrant,
+    _ = try AtlassianBinding.pageOutput(page(space: ["id": "70000", "key": "HR"]), pageID: "123456", grant: spacesGrant,
                                         connection: confluenceConnection, retrievedAt: "")
 })
 check("a page whose space id is granted but whose key is another is out-of-grant", throwsCode("out-of-grant") {
-    _ = try AtlassianBinding.pageOutput(page(space: ["id": "65538", "key": "HR"]), request: pageRequest, pageID: "123456", grant: spacesGrant,
+    _ = try AtlassianBinding.pageOutput(page(space: ["id": "65538", "key": "HR"]), pageID: "123456", grant: spacesGrant,
                                         connection: confluenceConnection, retrievedAt: "")
 })
 check("a page whose link is on another site is out-of-grant", throwsCode("out-of-grant") {
-    _ = try AtlassianBinding.pageOutput(page(url: "https://other.standin.test/wiki/spaces/OPS/pages/123456"), request: pageRequest, pageID: "123456",
+    _ = try AtlassianBinding.pageOutput(page(url: "https://other.standin.test/wiki/spaces/OPS/pages/123456"), pageID: "123456",
                                         grant: spacesGrant, connection: confluenceConnection, retrievedAt: "")
 })
 check("another page than the one asked for is a provider-boundary-violation", throwsCode("provider-boundary-violation") {
-    _ = try AtlassianBinding.pageOutput(page(id: "999"), request: pageRequest, pageID: "123456", grant: spacesGrant,
+    _ = try AtlassianBinding.pageOutput(page(id: "999"), pageID: "123456", grant: spacesGrant,
                                         connection: confluenceConnection, retrievedAt: "")
 })
-let bigPage = try! AtlassianBinding.pageOutput(page(body: String(repeating: "b", count: 50000)), request: pageRequest, pageID: "123456",
+let bigPage = try! AtlassianBinding.pageOutput(page(body: String(repeating: "b", count: 50000)), pageID: "123456",
                                                grant: spacesGrant, connection: confluenceConnection, retrievedAt: "")
 check("a long page body is cut at 20,000 characters and marked, the result at most 32,000",
       ((bigPage["page"] as! [String: Any])["body"] as! String).count <= 20000 && (bigPage["page"] as! [String: Any])["bodyTruncated"] as? Bool == true
@@ -939,6 +938,12 @@ if let entry = signInBroker.readRegistry().1?.connection(connectedID) {
           !["needs-sign-in", "provider-changed", "approval-needed"].contains(afterRefusal))
     setStandinScenario(["next": ["status": 403]])
     check("a 403 on the space list is confluence-blocked", throwsCode("confluence-blocked") { _ = try signInBroker.confluenceSpaces(entry) })
+    setStandinScenario(["next": ["status": 403]])
+    check("a 403 on a Confluence search is confluence-blocked", throwsCode("confluence-blocked") {
+        _ = try signInBroker.connections.withAccess(entry, confluence: true) { client, token in
+            try client.confluenceSearch(cloudID: entry.cloudID, cql: "space in (\"OPS\") AND text ~ \"invoice\"", limit: 10, token: token)
+        }
+    })
     let afterBlock = signInBroker.connections.state(entry, connecting: false).state
     check("a blocked space list leaves the connection state that lets Jira tool calls through (\(afterBlock))",
           !["needs-sign-in", "provider-changed", "approval-needed"].contains(afterBlock))

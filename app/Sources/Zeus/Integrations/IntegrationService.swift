@@ -325,14 +325,7 @@ extension IntegrationBroker {
                 while true {
                     var inputs: [String: Any] = ["limit": 50]
                     if let cursor { inputs["cursor"] = cursor }
-                    let answer: AtlassianMCPClient.ToolResult
-                    do {
-                        answer = try client.call(.listSpaces, ["cloudId": connection.cloudID, "inputs": inputs], token: token)
-                    } catch let error as IntegrationError where error.code == "approval-needed" {
-                        // The administrator blocks Confluence only: `approval-needed` would also stop Jira reads, which the broker
-                        // refuses for a connection in that state.
-                        throw IntegrationError("confluence-blocked")
-                    }
+                    let answer = try client.call(.listSpaces, ["cloudId": connection.cloudID, "inputs": inputs], token: token)
                     guard case let .value(value) = answer else { throw IntegrationError("provider-error") }
                     let object = value as? [String: Any] ?? [:]
                     guard let list = (value as? [Any]) ?? (object["results"] as? [Any]) ?? (object["spaces"] as? [Any]) else {

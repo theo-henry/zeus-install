@@ -606,7 +606,7 @@ enum AtlassianBinding {
     }
 
     /// The page from `getConfluenceContent` as the output of `confluence_get_page`, after the result check.
-    static func pageOutput(_ page: [String: Any], request: ConfluencePageRequest, pageID: String, grant: IntegrationGrant,
+    static func pageOutput(_ page: [String: Any], pageID: String, grant: IntegrationGrant,
                            connection: IntegrationConnection, retrievedAt: String) throws -> [String: Any] {
         guard let space = grantedSpace(of: page, in: grant.confluenceSpaces, siteURL: connection.siteURL) else {
             IntegrationTrace.log("page refused as out-of-grant: page \(IntegrationTrace.shape(.value(page)))")

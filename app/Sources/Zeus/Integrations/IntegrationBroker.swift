@@ -588,7 +588,7 @@ final class IntegrationBroker {
                     IntegrationTrace.log("page answer: \(IntegrationTrace.shape(value))")
                     throw IntegrationError("confluence-not-found")
                 }
-                output = try AtlassianBinding.pageOutput(page, request: request, pageID: pageID, grant: grant, connection: connection,
+                output = try AtlassianBinding.pageOutput(page, pageID: pageID, grant: grant, connection: connection,
                                                          retrievedAt: retrievedAt)
             } else if tool == "confluence_search" {
                 let request = try AtlassianBinding.confluenceSearchRequest(arguments)

@@ -404,7 +404,9 @@ final class IntegrationCenter {
                         case let .success((projects, spaces, answer)):
                             // The sheet names every project and space of the grant, and marks the new ones.
                             let names = projects.map { "\($0.key) - \($0.name)" + (jiraAdded.contains($0.id) ? " (new)" : "") }
-                            let spaceNames = (spaces ?? current?.confluenceSpaces ?? []).map {
+                            // As `setGrant` does, a replacement project instance keeps none of the old spaces.
+                            let keptSpaces = answer.instance == current?.instance ? current?.confluenceSpaces ?? [] : []
+                            let spaceNames = (spaces ?? keptSpaces).map {
                                 "\($0.key) - \($0.name)" + (spaceAdded.contains($0.id) ? " (new)" : "")
                             }
                             let sheet = Sheet.grant(project: answer.projectName ?? project, account: connection.accountName,

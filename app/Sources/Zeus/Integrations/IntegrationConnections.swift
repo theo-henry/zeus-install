@@ -328,6 +328,13 @@ final class ConnectionRuntimes {
                         lock.unlock()
                     }
                 }
+                if confluence {
+                    // A 403 on a Confluence call means the administrator blocks Confluence only. `approval-needed` would be recorded as
+                    // the state of the connection, and the broker refuses every Jira call in that state.
+                    do { return try body(client, token) } catch let error as IntegrationError where error.code == "approval-needed" {
+                        throw IntegrationError("confluence-blocked")
+                    }
+                }
                 return try body(client, token)
             } catch is AtlassianMCPClient.Unauthorized {
                 if refreshed { throw IntegrationError("needs-sign-in") }
