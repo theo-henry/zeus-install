@@ -37,11 +37,10 @@ enum IntegrationTrace {
     static func log(_ message: String) { sink("integrations: " + message) }
 }
 
-/// The providers that release builds offer (docs/integrations.md, "Provider release gate"). Empty in this build: Atlassian
-/// is added only when the three parts are released, Apolix IT's tenant evidence exists, and the binding is checked against
-/// the real endpoint.
+/// The providers that release builds offer (docs/integrations.md, "Provider release gate"). A provider is added only when
+/// the three parts are released and the binding is checked live against the real endpoint.
 enum IntegrationProviders {
-    static let released: [String] = []
+    static let released: [String] = ["atlassian"]
 
     struct Provider {
         let id: String
