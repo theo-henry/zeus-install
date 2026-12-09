@@ -129,7 +129,11 @@ enum ProviderHTTP {
         case 200 ..< 300: return nil
         case 300 ..< 400: return IntegrationError("provider-error")
         case 401: return IntegrationError("needs-sign-in")
-        case 403: return IntegrationError("approval-needed")
+        case 403:
+            // The provider's reason is not secret and tells an admin block from a scope refusal.
+            let reason = String(decoding: answer.body.prefix(200), as: UTF8.self).replacingOccurrences(of: "\n", with: " ")
+            IntegrationTrace.log("provider 403: \(reason)")
+            return IntegrationError("approval-needed")
         case 429: return .rateLimited(retryAfter(answer))
         default:
             if answer.header("retry-after") != nil { return .rateLimited(retryAfter(answer)) }

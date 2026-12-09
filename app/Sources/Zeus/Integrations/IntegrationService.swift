@@ -116,7 +116,10 @@ extension IntegrationBroker {
                                                    resource: resource.absoluteString, http: http)
         guard let refresh = tokens.refresh else { throw IntegrationError("no-offline-access") }
         let granted = tokens.scopes ?? AtlassianBinding.readScopes
-        guard AtlassianBinding.hasReadScopes(granted) else { throw IntegrationError("approval-needed") }
+        guard AtlassianBinding.hasReadScopes(granted) else {
+            IntegrationTrace.log("granted scopes: \(granted.joined(separator: " "))")
+            throw IntegrationError("approval-needed")
+        }
         if Date() > deadline { throw IntegrationError("timeout") }
         // 9: identity, sites, and the tool-shape check.
         let mcp = AtlassianMCPClient(resource: resource, http: http)
