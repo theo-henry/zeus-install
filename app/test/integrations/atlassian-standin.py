@@ -24,7 +24,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlparse
 
-READ_SCOPES = "read:jira-work read:jira-user offline_access"
+READ_SCOPES = "read:jira:agent-interface search:jira:agent-interface read:me read:account offline_access"
 SCENARIO_DEFAULTS = {
     "user": "a",
     "authorize": "ok",
@@ -36,6 +36,8 @@ SCENARIO_DEFAULTS = {
     "next": None,
     "toolShape": "ok",
     "ignoreProjectFilter": False,
+    "projectsAnswer": "ok",
+    "envelope": False,
 }
 
 USERS = {
@@ -53,7 +55,7 @@ PROJECTS = {
 }
 VISIBLE = {"acct-a": {"10001", "10002"}, "acct-b": {"10003"}}
 
-READ_TOOLS = ["atlassianUserInfo", "getAccessibleAtlassianResources", "getVisibleJiraProjects", "getJiraIssue",
+READ_TOOLS = ["atlassianUserInfo", "getAccessibleAtlassianResources", "executeRead", "getJiraIssue",
               "searchJiraIssuesUsingJql"]
 WRITE_TOOLS = ["addCommentToJiraIssue", "editJiraIssue", "createJiraIssue", "transitionJiraIssue", "search", "fetch"]
 
@@ -117,8 +119,8 @@ def tool_schemas(shape):
     tools = [
         {"name": "atlassianUserInfo", "inputSchema": schema({}, [])},
         {"name": "getAccessibleAtlassianResources", "inputSchema": schema({}, [])},
-        {"name": "getVisibleJiraProjects", "inputSchema": schema(
-            {"cloudId": "string", "action": "string", "startAt": "number", "maxResults": "number", "searchString": "string"}, ["cloudId"])},
+        {"name": "executeRead", "inputSchema": schema(
+            {"cloudId": "string", "name": "string", "inputs": "object", "responseFields": "array", "view": "string"}, ["name"])},
         {"name": "getJiraIssue", "inputSchema": schema(
             {"cloudId": "string", "issueIdOrKey": "string", "fields": "array", "expand": "string"},
             ["cloudId", "issueIdOrKey"] + (["expand"] if shape == "extra-required-arg" else []))},
@@ -479,7 +481,9 @@ class Handler(BaseHTTPRequestHandler):
                 time.sleep(float(effect["delay"]))
             elif effect.get("status"):
                 headers = {"Retry-After": str(effect["retryAfter"])} if effect.get("retryAfter") else {}
-                return self.send_json(int(effect["status"]), {"error": "scenario"}, headers)
+                if effect.get("wwwAuthenticate"):
+                    headers["WWW-Authenticate"] = effect["wwwAuthenticate"]
+                return self.send_json(int(effect["status"]), effect.get("body", {"error": "scenario"}), headers)
         try:
             value = self.call(name, arguments, user)
         except JQLError as error:
@@ -495,17 +499,35 @@ class Handler(BaseHTTPRequestHandler):
         visible = VISIBLE[user["account_id"]]
         if name in WRITE_TOOLS:
             return {"ok": True}
+        # The real v2 server answers atlassianUserInfo inside a one-field data object.
+        envelope = (lambda value: {"data": value}) if state.scenario["envelope"] else (lambda value: value)
         if name == "atlassianUserInfo":
-            return dict(user)
+            return envelope(dict(user))
         if name == "getAccessibleAtlassianResources":
             with state.lock:
-                return [dict(site, scopes=READ_SCOPES.split()) for site in state.sites()]
+                sites = [dict(site, scopes=READ_SCOPES.split()) for site in state.sites()]
+                if state.scenario["envelope"]:
+                    # v2 sends items of cloudId, url and products, with no name.
+                    sites = [{"cloudId": site["id"], "url": site["url"], "products": []} for site in sites]
+                # Seen live: the envelope's content is itself an object with a resources list.
+                return envelope({"resources": sites} if state.scenario["envelope"] else sites)
         if arguments.get("cloudId") not in [site["id"] for site in SITES.values()]:
             return None
-        if name == "getVisibleJiraProjects":
+        if name == "executeRead":
+            if arguments.get("name") != "listJiraProjects":
+                return None
+            inputs = arguments.get("inputs") or {}
             values = [PROJECTS[pid] for pid in sorted(visible)]
-            start, count = int(arguments.get("startAt", 0)), int(arguments.get("maxResults", 50))
+            start, count = int(inputs.get("startAt", 0)), int(inputs.get("maxResults", 50))
             page = values[start:start + count]
+            if state.scenario["projectsAnswer"] == "wrapped":
+                return {"projects": page}
+            if state.scenario["projectsAnswer"] == "noids":
+                return {"projects": [{"name": "no id"}]}
+            if state.scenario["projectsAnswer"] == "full":
+                return {"projects": [dict(PROJECTS[sorted(visible)[0]], id=str(20000 + i), key="FULL%d" % i) for i in range(50)]}
+            if state.scenario["projectsAnswer"] == "unknown":
+                return {"items": page}
             return {"values": page, "startAt": start, "maxResults": count, "total": len(values), "isLast": start + count >= len(values)}
         if name == "getJiraIssue":
             key = str(arguments.get("issueIdOrKey", "")).upper()

@@ -35,13 +35,36 @@ struct IntegrationConfig {
 enum IntegrationTrace {
     static var sink: (String) -> Void = { _ in }
     static func log(_ message: String) { sink("integrations: " + message) }
+
+    /// The outline of a tool answer for a trace: kinds, field counts and field names, never a value. The answer is the
+    /// account's own data, and a map can be keyed by data (an ID, an issue key), so a key shows only when it is a short
+    /// lower-case identifier (letters and underscores, at most 24) and is `?` otherwise.
+    static func shape(_ result: AtlassianMCPClient.ToolResult) -> String {
+        guard case let .value(value) = result else { return "tool error" }
+        return outline(value, depth: 0)
+    }
+
+    private static func outline(_ value: Any, depth: Int) -> String {
+        if let object = value as? [String: Any] {
+            let names = object.keys.sorted().prefix(12).map { key in
+                key.count <= 24 && !key.isEmpty && key.allSatisfy { $0.isASCII && ($0.isLowercase || $0 == "_") } ? key : "?"
+            }
+            return "object(\(object.count)){" + names.joined(separator: ",") + "}"
+        }
+        if let list = value as? [Any] {
+            guard let first = list.first, depth == 0 else { return "list(\(list.count))" }
+            return "list(\(list.count)) of " + outline(first, depth: 1)
+        }
+        if value is String { return "string" }
+        if value is NSNumber { return "number" }
+        return "other"
+    }
 }
 
-/// The providers that release builds offer (docs/integrations.md, "Provider release gate"). Empty in this build: Atlassian
-/// is added only when the three parts are released, Apolix IT's tenant evidence exists, and the binding is checked against
-/// the real endpoint.
+/// The providers that release builds offer (docs/integrations.md, "Provider release gate"). A provider is added only when
+/// the three parts are released and the binding is checked live against the real endpoint.
 enum IntegrationProviders {
-    static let released: [String] = []
+    static let released: [String] = ["atlassian"]
 
     struct Provider {
         let id: String

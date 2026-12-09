@@ -256,7 +256,7 @@ A small native macOS app (Swift, AppKit, and SwiftUI) that starts Zeus without T
   The sign-in (OAuth with PKCE, in the system browser) keeps its refresh token in the login keychain; the connections and their grants are in `registry.json`, signed with a key in the keychain.
   Each access increase needs a native sheet of the app, so a page alone can never grant access.
   EU tabs and automation runs never get integrations.
-  Release builds offer no provider yet: Atlassian waits for Apolix IT's tenant check (`IntegrationProviders.released`).
+  Release builds offer Atlassian (`IntegrationProviders.released`).
   At document start, every Zeus page gets `window.zeusApp.integrations = {version: 1}`.
   [docs/integrations.md](../docs/integrations.md) describes the broker, the registry, the sign-in, the Atlassian binding, and the page bridge.
 - **Links.** Pages on 127.0.0.1 stay in the app (pop-ups open in a new app window). Other links open in the default browser.

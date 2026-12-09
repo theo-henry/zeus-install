@@ -163,6 +163,7 @@ enum IntegrationOAuth {
             throw IntegrationError("provider-error")
         }
         if let error = query["error"] {
+            IntegrationTrace.log("authorization error \(error)")
             switch error {
             case "access_denied": throw IntegrationError("cancelled-in-browser")
             case "unauthorized_client", "invalid_client", "invalid_scope": throw IntegrationError("approval-needed")
@@ -176,9 +177,14 @@ enum IntegrationOAuth {
     // MARK: Tokens
 
     static func tokens(_ answer: HTTPAnswer, now: Date = Date()) throws -> OAuthTokens {
-        if (300 ..< 400).contains(answer.status) { throw IntegrationError("provider-error") }
+        if (300 ..< 400).contains(answer.status) {
+            IntegrationTrace.log("token answer \(answer.status): redirect")
+            throw IntegrationError("provider-error")
+        }
         let object = IntegrationJSON.object(answer.body) ?? [:]
         if answer.status == 400 || answer.status == 401 {
+            // OAuth error codes and scope names are not secret; they say why a provider refused the scopes.
+            IntegrationTrace.log("token error \(answer.status) \(object["error"] as? String ?? "-")")
             if object["error"] as? String == "invalid_grant" { throw IntegrationError("needs-sign-in") }
             if ["unauthorized_client", "invalid_client", "invalid_scope"].contains(object["error"] as? String ?? "") {
                 throw IntegrationError("approval-needed")
@@ -187,6 +193,7 @@ enum IntegrationOAuth {
         }
         if answer.status == 429 { throw IntegrationError.rateLimited(ProviderHTTP.retryAfter(answer)) }
         guard answer.status == 200, let access = object["access_token"] as? String, !access.isEmpty else {
+            IntegrationTrace.log("token answer \(answer.status) without an access token")
             throw IntegrationError("provider-error")
         }
         let expires = IntegrationJSON.int(object["expires_in"]) ?? 3600

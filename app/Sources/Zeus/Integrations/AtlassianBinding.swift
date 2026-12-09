@@ -8,7 +8,9 @@ import Foundation
 enum AtlassianOperation: String, CaseIterable {
     case userInfo = "atlassianUserInfo"
     case resources = "getAccessibleAtlassianResources"
-    case visibleProjects = "getVisibleJiraProjects"
+    /// v2 keeps `listJiraProjects` out of the primary tool list: it runs through the `executeRead` wire tool, and the
+    /// client sets the inner tool name itself, so no other deferred read can be sent.
+    case listProjects = "executeRead"
     case getIssue = "getJiraIssue"
     case search = "searchJiraIssuesUsingJql"
 
@@ -16,7 +18,7 @@ enum AtlassianOperation: String, CaseIterable {
     var arguments: [String] {
         switch self {
         case .userInfo, .resources: return []
-        case .visibleProjects: return ["cloudId", "action", "startAt", "maxResults"]
+        case .listProjects: return ["cloudId", "name", "inputs"]
         case .getIssue: return ["cloudId", "issueIdOrKey", "fields"]
         case .search: return ["cloudId", "jql", "fields", "maxResults"]
         }
@@ -25,9 +27,26 @@ enum AtlassianOperation: String, CaseIterable {
 
 enum AtlassianBinding {
     static let resource = "https://mcp.atlassian.com/v2/mcp"
-    /// The read scopes that the sign-in asks for. Apolix IT confirms them against the real endpoint before release
-    /// (docs/integrations.md, "Provider release gate").
-    static let readScopes = ["read:jira-work", "read:jira-user", "offline_access"]
+    /// The read scopes that the sign-in asks for: the v2 agent-interface scopes for Jira read and search, `read:me` and `read:account` (the MCP server answers 403 insufficient_scope to user info and sites calls without them) and `offline_access`.
+    static let readScopes = ["read:jira:agent-interface", "search:jira:agent-interface", "read:me", "read:account", "offline_access"]
+    /// The site list of `getAccessibleAtlassianResources`: v2 answers `{"resources": [...]}` (seen live); a bare list is accepted too.
+    static func siteList(_ value: Any) -> [Any]? {
+        if let list = value as? [Any] { return list }
+        return (value as? [String: Any])?["resources"] as? [Any]
+    }
+    /// The cloud id of one site item: v1 named it `id`; the v2 answer has an item with one camel-case field (the debug trace hides its name; Atlassian's tool list says `cloudId`), `products`, `url` and no `name`.
+    static func siteID(_ site: [String: Any]) -> String? {
+        site["cloudId"] as? String ?? site["id"] as? String
+    }
+    /// One page of `listJiraProjects`: Jira's page object holds `values`; the v2 server wraps lists in a named field
+    /// (its sites answer uses `resources`), so `projects` and a bare list are accepted too.
+    static func projectList(_ value: Any) -> [Any]? {
+        if let list = value as? [Any] { return list }
+        guard let object = value as? [String: Any] else { return nil }
+        return object["values"] as? [Any] ?? object["projects"] as? [Any]
+    }
+    /// The only deferred read tool that `executeRead` runs.
+    static let listProjectsTool = "listJiraProjects"
     /// The authorization server hosts of a release build. Checked against the real endpoint before release.
     static let pinnedHosts = ["mcp.atlassian.com", "auth.atlassian.com", "cf.mcp.atlassian.com"]
 
@@ -338,14 +357,34 @@ enum AtlassianBinding {
         return String(key[..<dash]).uppercased()
     }
 
+    /// The granted project that an issue belongs to. The project object of the issue names it by `id` or by `key`; the v2
+    /// search answer carries no `id` there (seen in run 10's trace), so a project object with no id and no key is judged by
+    /// the issue key alone. The issue key's project part must equal the granted project's key in every case.
+    static func grantedProject(of issue: [String: Any], in projects: [JiraProjectRef]) -> JiraProjectRef? {
+        let project = (issue["fields"] as? [String: Any])?["project"] as? [String: Any] ?? [:]
+        let part = projectPart((issue["key"] as? String ?? "").uppercased())
+        let found: JiraProjectRef?
+        if let id = project["id"] as? String {
+            found = projects.first { $0.id == id }
+        } else if let key = project["key"] as? String {
+            found = projects.first { $0.key.uppercased() == key.uppercased() }
+        } else {
+            found = projects.first { $0.key.uppercased() == part }
+        }
+        guard let found, part == found.key.uppercased() else { return nil }
+        return found
+    }
+
     /// The issue from `getJiraIssue` as the output of `jira_get_issue`, after the result check.
     static func issueOutput(_ issue: [String: Any], request: IssueRequest, grant: IntegrationGrant,
                             connection: IntegrationConnection, retrievedAt: String) throws -> [String: Any] {
         let fields = issue["fields"] as? [String: Any] ?? [:]
         let project = fields["project"] as? [String: Any] ?? [:]
         let returnedKey = (issue["key"] as? String ?? "").uppercased()
-        guard let projectID = project["id"] as? String, let granted = grant.jiraProjects.first(where: { $0.id == projectID }),
-              projectPart(returnedKey) == granted.key.uppercased() else { throw IntegrationError("out-of-grant") }
+        guard let granted = grantedProject(of: issue, in: grant.jiraProjects) else {
+            IntegrationTrace.log("issue refused as out-of-grant: issue \(IntegrationTrace.shape(.value(issue))), fields \(IntegrationTrace.shape(.value(fields))), project \(IntegrationTrace.shape(.value(project)))")
+            throw IntegrationError("out-of-grant")
+        }
         let grantKeys = Set(grant.jiraProjects.map { $0.key.uppercased() })
 
         let (summary, _) = IntegrationText.cut(IntegrationText.clean(fields["summary"] as? String ?? ""), 500)
@@ -417,14 +456,16 @@ enum AtlassianBinding {
     /// The answer of `searchJiraIssuesUsingJql` as the output of `jira_search`, after the result check.
     static func searchOutput(_ answer: [String: Any], request: SearchRequest, projects: [JiraProjectRef],
                              connection: IntegrationConnection, retrievedAt: String) throws -> [String: Any] {
-        let allowed = Set(projects.map(\.id))
-        let issues = (answer["issues"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }
-        for issue in issues {
-            let projectID = ((issue["fields"] as? [String: Any])?["project"] as? [String: Any])?["id"] as? String
-            guard let projectID, allowed.contains(projectID) else { throw IntegrationError("provider-boundary-violation") }
-            let key = (issue["key"] as? String ?? "").uppercased()
-            let expected = projects.first { $0.id == projectID }!.key.uppercased()
-            guard projectPart(key) == expected else { throw IntegrationError("provider-boundary-violation") }
+        // An answer without an issues list is not an empty result: the answer does not parse (docs/integrations.md, errors).
+        guard let issueList = answer["issues"] as? [Any] else {
+            IntegrationTrace.log("search answer without an issues list: \(IntegrationTrace.shape(.value(answer)))")
+            throw IntegrationError("provider-error")
+        }
+        let issues = issueList.compactMap { $0 as? [String: Any] }
+        for issue in issues where grantedProject(of: issue, in: projects) == nil {
+            let fields = issue["fields"] as? [String: Any] ?? [:]
+            IntegrationTrace.log("search issue outside the grant: issue \(IntegrationTrace.shape(.value(issue))), fields \(IntegrationTrace.shape(.value(fields))), project \(IntegrationTrace.shape(.value(fields["project"] ?? NSNull())))")
+            throw IntegrationError("provider-boundary-violation")
         }
         let shown = issues.prefix(request.maxResults)
         let list: [[String: Any]] = shown.map { issue in

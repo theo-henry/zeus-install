@@ -6,7 +6,7 @@ Zeus owns the policy query `python3 scripts/zeus.py integrations policy` and the
 The three repositories ship separately, and each part is safe without the others (section 9).
 
 The first provider is Atlassian, for Jira Cloud, read only.
-Release builds offer no provider yet: `IntegrationProviders.released` is empty until Apolix IT confirms the pilot tenant and the real Atlassian endpoint (section 8).
+Release builds offer Atlassian: `IntegrationProviders.released` lists it since the binding was checked against the real v2 endpoint (section 8).
 Debug builds turn the provider on for the tests, with a stand-in service (`app/test/integrations/atlassian-standin.py`).
 
 In this document, `<int>` is `~/Library/Application Support/Zeus/Integrations` and `<ws>` is the Zeus workspace `~/Code/zeus`.
@@ -160,8 +160,9 @@ No HTTP request of the broker follows a redirect: a 3xx answer is `provider-erro
 ## 5. Atlassian binding
 
 The resource is `https://mcp.atlassian.com/v2/mcp`, through a small Streamable HTTP MCP client in Swift (`IntegrationHTTP.swift`).
-The binding can send only five operations (`AtlassianOperation`): `atlassianUserInfo`, `getAccessibleAtlassianResources`, `getVisibleJiraProjects`, `getJiraIssue`, and `searchJiraIssuesUsingJql`.
-Before the first call with an access token, and at each sign-in and check, the tool-shape check makes sure that the provider still offers these operations with the same arguments; else the connection is `provider-changed` and nothing is called.
+The binding can send only five operations (`AtlassianOperation`): `atlassianUserInfo`, `getAccessibleAtlassianResources`, `executeRead`, `getJiraIssue`, and `searchJiraIssuesUsingJql`.
+`executeRead` runs only `listJiraProjects` (the Atlassian v2 server keeps it out of the primary tool list); the read scopes are `read:jira:agent-interface`, `search:jira:agent-interface`, `read:me` and `read:account` (the server answers 403 insufficient_scope to the user-info and sites calls without them), and `offline_access`.
+Before the first call with an access token, and at each sign-in and check, the tool-shape check makes sure that the provider still offers these operations with the same arguments (for `executeRead`, only its outer arguments; the `listJiraProjects` inputs and answer are checked when the call is made, and a page is a `values` list, a `projects` list or a bare list, any other answer, and a non-empty page without an id and key in any item, is `provider-error`; a full page of 50 without `isLast` and `total` is shown as truncated); else the connection is `provider-changed` and nothing is called.
 
 The model never sends JQL: `jira_search` takes fields, and the broker builds the JQL with each value in quotes and the project filter first (`AtlassianBinding.jql`).
 `jira_get_issue` takes only an issue key, so a key of a project outside the grant gets `out-of-grant` with no provider call.
@@ -250,12 +251,13 @@ Debug test actions: `test-integration-sheet:<n>` presses button `n` of the open 
 
 ## 8. Provider release gate
 
-`IntegrationProviders.released` lists the providers that release builds offer; it is empty in this build.
+`IntegrationProviders.released` lists the providers that release builds offer; it lists Atlassian in this build.
 A provider that is not released is not in the status event and has no capability in `hello`, so the adapter lists no Jira tool.
-Add Atlassian only when all of these hold:
+Atlassian was added when all of these held:
 
 1. The three parts (zeus, the app, Zeus Editor) are released.
-2. Apolix IT's evidence for the pilot tenant exists.
+2. A live check on a real Atlassian Cloud site passed in a debug build beside the installed app, with a test keychain: connect, share one Jira project, search it and read one issue with its link, `out-of-grant` for an unshared project, no grant for a zero-data-copy project, and no token, issue key, text or account name in the audit or trace. The site was one the maintainer already used, not the Apolix IT pilot tenant.
+   A simulated-Mac check (`app/test/sim/run.sh --eu-simple`, no account) also passed: an EU tab gets only the eu status and no integrations socket.
 3. The five operations, the pinned hosts (`AtlassianBinding.pinnedHosts`), and the read scopes (`AtlassianBinding.readScopes`) are checked against the real v2 endpoint, and the binding matches them.
 
 ## 9. Versions and older parts
@@ -278,4 +280,4 @@ Each test uses only stand-ins: no real tenant and no real account.
 - `app/test/sim/run.sh --integrations` checks the bridge and the sheets in the real app: messages from a review pop-up, an artifact frame, or a page of another `127.0.0.1` port are ignored; Return presses Cancel; an increase without **Share** changes nothing; a decrease applies before the answer; **Open in a new tab** opens a new tab that resumes the session with the draft and then closes the old tab and its Claude Code, keeps the old tab when the resume fails or the old tab becomes busy meanwhile, and refuses a busy tab and a tab whose launcher does not answer.
   `app/test/sim/run.sh --eu-simple` checks that an EU tab gets only the `eu` status and that EU sessions get no socket.
 
-Not tested here: the real Atlassian endpoint and a real Jira tenant (they wait for Apolix IT), and the release test with the installed Claude Code, Zeus, and Zeus Editor together.
+Not tested here: the real Atlassian endpoint and a real Jira tenant (checked live once before release, see section 8, and not in the automated tests), and the release test with the installed Claude Code, Zeus, and Zeus Editor together.

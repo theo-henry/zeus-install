@@ -357,6 +357,27 @@ print("grant: resources, sheet, cancel, share")
 request_id = post({"type": "integration-resources", "connection": connection})
 resources = event(tab1, lambda item: item.get("type") == "integration-resources" and item.get("requestId") == request_id)
 check("resources list the projects that account A sees", resources and [p["key"] for p in resources["jiraProjects"]] == ["ALPHA", "BRAVO"])
+standin.scenario(projectsAnswer="wrapped")
+request_id = post({"type": "integration-resources", "connection": connection})
+wrapped = event(tab1, lambda item: item.get("type") == "integration-resources" and item.get("requestId") == request_id)
+check("a project page in a projects field lists the projects",
+      wrapped and [p["key"] for p in wrapped.get("jiraProjects") or []] == ["ALPHA", "BRAVO"])
+standin.scenario(projectsAnswer="unknown")
+request_id = post({"type": "integration-resources", "connection": connection})
+unknown = event(tab1, lambda item: item.get("type") == "integration-resources" and item.get("requestId") == request_id)
+check("a project list without a values or projects list is provider-error, not an empty list",
+      unknown and (unknown.get("error") or {}).get("code") == "provider-error" and not unknown.get("jiraProjects"))
+standin.scenario(projectsAnswer="noids")
+request_id = post({"type": "integration-resources", "connection": connection})
+noids = event(tab1, lambda item: item.get("type") == "integration-resources" and item.get("requestId") == request_id)
+check("project items without an id and key are provider-error, not an empty list",
+      noids and (noids.get("error") or {}).get("code") == "provider-error" and not noids.get("jiraProjects"))
+standin.scenario(projectsAnswer="full")
+request_id = post({"type": "integration-resources", "connection": connection})
+full = event(tab1, lambda item: item.get("type") == "integration-resources" and item.get("requestId") == request_id)
+check("a full page without isLast or total says that more projects may exist",
+      full and len(full.get("jiraProjects") or []) == 50 and full.get("truncated") is True)
+standin.scenario(projectsAnswer="ok")
 request_id = post({"type": "integration-grant", "connection": connection, "project": "acme", "jiraProjects": ["10001"]})
 check("the grant sheet shows", press(0, "grant"))
 answer = result(tab1, request_id)
@@ -509,9 +530,25 @@ for shape in ("missing-getJiraIssue", "extra-required-arg"):
     standin.scenario(toolShape="ok")
     request_id = post({"type": "integration-check", "connection": connection})
     check(f"a check with the right tools makes the connection ready again ({shape})", (result(tab1, request_id) or {}).get("ok"))
-standin.scenario(next={"status": 403})
+# The real v2 server wraps tool answers in a one-field data object: the check must read the account and the sites inside it.
+standin.scenario(envelope=True)
+request_id = post({"type": "integration-check", "connection": connection})
+check("a check reads the account and the sites inside a data envelope", (result(tab1, request_id) or {}).get("ok"))
+standin.scenario(envelope=False)
+# A free-text `error` of a non-403 refusal (a 500 here) holds an issue key and a site host: neither may reach the trace.
+standin.scenario(next={"status": 500, "body": {"error": "Issue ALPHA-1 is not visible on alpha.standin.test"}})
+_, error = tool(tab1, "jira_get_issue", {"connection": connection, "issue": "ALPHA-1"})
+check("a 500 with a free-text error is provider-error", error and error["code"] == "provider-error")
+check("the trace of a 500 holds the status and the length of its free text, not the text",
+      "provider 500: body.error=?" in trace() and "alpha.standin.test" not in trace() and "Issue ALPHA-1 is not" not in trace())
+# The refusal body has free text with an issue key, an e-mail address and a sentinel: only its codes may reach the trace.
+standin.scenario(next={"status": 403, "wwwAuthenticate": 'Bearer error="insufficient_scope", scope="read:jira:agent-interface"',
+                       "body": {"error": "insufficient_scope", "message": "SENTINEL ALPHA-1 a@standin.test Test User A"}})
 _, error = tool(tab1, "jira_get_issue", {"connection": connection, "issue": "ALPHA-1"})
 check("HTTP 403 is approval-needed", error and error["code"] == "approval-needed")
+check("the trace names the codes of a 403 and none of its free text",
+      "provider 403: error=insufficient_scope scope=read:jira:agent-interface body.error=insufficient_scope" in trace()
+      and "SENTINEL ALPHA-1" not in trace())
 request_id = post({"type": "integration-check", "connection": connection})
 result(tab1, request_id)
 

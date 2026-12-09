@@ -123,16 +123,49 @@ enum ProviderHTTP {
         return 60
     }
 
+    /// Only code tokens of a refusal: the `error` and `scope` parameters of `WWW-Authenticate` and a JSON body's string
+    /// `error` or `code`. A value shows only when it is one OAuth code token (lower-case letters, digits and `_ : -`, no space
+    /// or dot; a scope is a list of such tokens), else as `?` and its length. Free text of the body can hold an issue key, a
+    /// site or an e-mail address and never reaches the trace.
+    static func refusalCodes(_ answer: HTTPAnswer) -> String {
+        func token(_ value: Substring) -> String {
+            let isCode = !value.isEmpty && value.count <= 60 && value.allSatisfy { $0.isASCII && ($0.isLowercase || $0.isNumber || "_:-".contains($0)) }
+            return isCode ? String(value) : "?\(value.count)"
+        }
+        func code(_ value: String, list: Bool = false) -> String {
+            list ? value.split(separator: " ", omittingEmptySubsequences: true).prefix(12).map(token).joined(separator: " ") : token(Substring(value))
+        }
+        var parts: [String] = []
+        if let header = answer.header("www-authenticate") {
+            for name in ["error", "scope"] {
+                if let range = header.range(of: name + "=\"") {
+                    parts.append(name + "=" + code(String(header[range.upperBound...].prefix { $0 != "\"" }), list: name == "scope"))
+                }
+            }
+        }
+        if let object = IntegrationJSON.object(answer.body) {
+            for name in ["error", "code"] {
+                if let value = object[name] as? String { parts.append("body." + name + "=" + code(value)) }
+            }
+        }
+        return parts.isEmpty ? "-" : parts.joined(separator: " ")
+    }
+
     /// The error of an answer that is not a success, or nil.
     static func error(_ answer: HTTPAnswer) -> IntegrationError? {
         switch answer.status {
         case 200 ..< 300: return nil
-        case 300 ..< 400: return IntegrationError("provider-error")
+        case 300 ..< 400:
+            IntegrationTrace.log("provider \(answer.status): redirect")
+            return IntegrationError("provider-error")
         case 401: return IntegrationError("needs-sign-in")
-        case 403: return IntegrationError("approval-needed")
+        case 403:
+            IntegrationTrace.log("provider 403: \(refusalCodes(answer))")
+            return IntegrationError("approval-needed")
         case 429: return .rateLimited(retryAfter(answer))
         default:
             if answer.header("retry-after") != nil { return .rateLimited(retryAfter(answer)) }
+            IntegrationTrace.log("provider \(answer.status): \(refusalCodes(answer))")
             return IntegrationError("provider-error")
         }
     }
@@ -179,18 +212,42 @@ final class AtlassianMCPClient {
         var request = URLRequest.json(resource, body: body, headers: headers)
         request.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
         let answer = try http.send(request, timeout: timeout, cancel: cancel)
-        if answer.status == 401 { throw Unauthorized() }
-        if let error = ProviderHTTP.error(answer) { throw error }
+        let label = method == "tools/call" ? "tools/call \((params["name"] as? String) ?? "-")" : method
+        if answer.status == 401 {
+            IntegrationTrace.log("\(label) 401: \(ProviderHTTP.refusalCodes(answer))")
+            throw Unauthorized()
+        }
+        if let error = ProviderHTTP.error(answer) {
+            IntegrationTrace.log("\(label) refused")
+            throw error
+        }
         if let new = answer.header("mcp-session-id"), method == "initialize" {
             lock.lock()
             sessionID = new
             lock.unlock()
         }
         if notification { return nil }
-        guard let message = Self.message(answer, id: id) else { throw IntegrationError("provider-error") }
-        if message["error"] != nil { throw IntegrationError("provider-error") }
-        guard let result = message["result"] as? [String: Any] else { throw IntegrationError("provider-error") }
+        guard let message = Self.message(answer, id: id) else {
+            IntegrationTrace.log("\(label): no message, content-type \(Self.contentKind(answer))")
+            throw IntegrationError("provider-error")
+        }
+        if let rpcError = message["error"] {
+            let code = (rpcError as? [String: Any]).flatMap { IntegrationJSON.int($0["code"]) }
+            IntegrationTrace.log("\(label): JSON-RPC error code \(code.map(String.init) ?? "-")")
+            throw IntegrationError("provider-error")
+        }
+        guard let result = message["result"] as? [String: Any] else {
+            IntegrationTrace.log("\(label): result is not an object")
+            throw IntegrationError("provider-error")
+        }
         return result
+    }
+
+    private static func contentKind(_ answer: HTTPAnswer) -> String {
+        let type = answer.header("content-type")?.lowercased() ?? ""
+        if type.contains("text/event-stream") { return "event-stream" }
+        if type.contains("json") { return "json" }
+        return type.isEmpty ? "none" : "other"
     }
 
     /// The JSON-RPC answer with this id, from a JSON body or an event stream.
@@ -247,20 +304,35 @@ final class AtlassianMCPClient {
         case toolError
     }
 
-    /// Calls one of the five operations. The result is `structuredContent`, else the first text content parsed as JSON.
+    /// The Atlassian v2 server wraps a tool's answer in a one-field `data` object (seen in the answer of `atlassianUserInfo`);
+    /// the binding reads the answer inside it. Only that exact envelope is removed, once.
+    static func unwrapEnvelope(_ value: Any) -> Any {
+        if let object = value as? [String: Any], object.count == 1, let inner = object["data"] { return inner }
+        return value
+    }
+
+    /// Calls one of the five operations. The result is `structuredContent`, else the first text content parsed as JSON, with
+    /// a one-field `data` envelope removed (`unwrapEnvelope`).
     func call(_ operation: AtlassianOperation, _ arguments: [String: Any], token: String, timeout: TimeInterval = 30,
               cancel: HTTPCancel? = nil) throws -> ToolResult {
         try ensureInitialized(token: token, timeout: timeout, cancel: cancel)
+        var arguments = arguments
+        if operation == .listProjects { arguments["name"] = AtlassianBinding.listProjectsTool }
         let result = try rpc("tools/call", params: ["name": operation.rawValue, "arguments": arguments], token: token,
                              timeout: timeout, cancel: cancel) ?? [:]
         if IntegrationJSON.bool(result["isError"]) == true { return .toolError }
-        if let structured = result["structuredContent"] { return .value(structured) }
+        if let structured = result["structuredContent"] { return .value(Self.unwrapEnvelope(structured)) }
         for item in (result["content"] as? [Any] ?? []).compactMap({ $0 as? [String: Any] }) where item["type"] as? String == "text" {
             guard let text = item["text"] as? String,
                   let value = try? JSONSerialization.jsonObject(with: Data(text.utf8), options: [.fragmentsAllowed])
-            else { throw IntegrationError("provider-error") }
-            return .value(value)
+            else {
+                IntegrationTrace.log("tools/call \(operation.rawValue): text content is not JSON, length \((item["text"] as? String)?.count ?? 0)")
+                throw IntegrationError("provider-error")
+            }
+            return .value(Self.unwrapEnvelope(value))
         }
+        let kinds = (result["content"] as? [Any] ?? []).map { ($0 as? [String: Any])?["type"] as? String ?? "?" }
+        IntegrationTrace.log("tools/call \(operation.rawValue): no usable content, item types \(kinds.map { String($0.filter(\.isLetter).prefix(16)) }.prefix(6).joined(separator: ","))")
         throw IntegrationError("provider-error")
     }
 }

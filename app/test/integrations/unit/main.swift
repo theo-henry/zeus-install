@@ -471,8 +471,36 @@ endpointsIss = try! IntegrationOAuth.endpoints(metadata: issRequired, server: se
 check("a missing iss is refused when the server sends it", throwsCode("provider-error") {
     _ = try IntegrationOAuth.code(from: ["state": "s1", "code": "c1"], state: "s1", endpoints: endpointsIss)
 })
-check("a missing read scope is refused", !AtlassianBinding.hasReadScopes(["read:jira-work", "offline_access"])
-      && AtlassianBinding.hasReadScopes(AtlassianBinding.readScopes + ["write:jira-work"]))
+check("a missing read scope is refused", !AtlassianBinding.hasReadScopes(["read:jira:agent-interface", "search:jira:agent-interface", "offline_access"])
+      && !AtlassianBinding.hasReadScopes(["read:jira:agent-interface", "search:jira:agent-interface", "read:me", "offline_access"])
+      && AtlassianBinding.hasReadScopes(AtlassianBinding.readScopes + ["write:jira-work"])
+      && !AtlassianBinding.hasReadScopes(["read:jira-work", "read:jira-user", "offline_access"]))
+let tracedShape = IntegrationTrace.shape(.value(["account_id": "SENTINEL-acct", "email": "x@standin.test", "sites": [["id": "SENTINEL-site"]],
+                                                  "ALPHA-1": 1, "5b10ac8d82e05b22cc7d4ef5": 2]))
+check("a traced tool answer shows lower-case field names, a count, and no value or data key",
+      tracedShape == "object(5){?,?,account_id,email,sites}" && !tracedShape.contains("SENTINEL") && !tracedShape.contains("ALPHA")
+      && !tracedShape.contains("5b10") && IntegrationTrace.shape(.value([["id": "SENTINEL"]])) == "list(1) of object(1){id}")
+check("a one-field data envelope is removed once and nothing else is",
+      (AtlassianMCPClient.unwrapEnvelope(["data": ["account_id": "x"]]) as? [String: Any])?["account_id"] as? String == "x"
+      && (AtlassianMCPClient.unwrapEnvelope(["data": ["data": 1]]) as? [String: Any])?["data"] as? Int == 1
+      && (AtlassianMCPClient.unwrapEnvelope(["data": 1, "other": 2]) as? [String: Any])?.count == 2
+      && AtlassianMCPClient.unwrapEnvelope([["data": 1]]) is [Any])
+check("the sites answer is a list or an object with a resources list (seen live), and nothing else",
+      AtlassianBinding.siteList([["id": "a"]])?.count == 1 && AtlassianBinding.siteList(["resources": [["id": "a"], ["id": "b"]]])?.count == 2
+      && AtlassianBinding.siteList(["resources": "x"]) == nil && AtlassianBinding.siteList(["sites": []]) == nil)
+check("a project page is values, projects or a bare list, and nothing else",
+      AtlassianBinding.projectList(["values": [["id": "1"]]])?.count == 1 && AtlassianBinding.projectList(["projects": [["id": "1"], ["id": "2"]]])?.count == 2
+      && AtlassianBinding.projectList([["id": "1"]])?.count == 1 && AtlassianBinding.projectList(["items": []]) == nil)
+check("a site item names its cloud id as cloudId (seen live) or id", AtlassianBinding.siteID(["cloudId": "c", "url": "u"]) == "c"
+      && AtlassianBinding.siteID(["id": "i"]) == "i" && AtlassianBinding.siteID(["url": "u"]) == nil)
+let grantedAlpha = JiraProjectRef(id: "10001", key: "ALPHA", name: "Alpha")
+check("an issue belongs to a granted project by project id, by project key, or by its issue key when the project object names neither",
+      AtlassianBinding.grantedProject(of: ["key": "ALPHA-1", "fields": ["project": ["id": "10001"]]], in: [grantedAlpha]) != nil
+      && AtlassianBinding.grantedProject(of: ["key": "ALPHA-1", "fields": ["project": ["key": "alpha"]]], in: [grantedAlpha]) != nil
+      && AtlassianBinding.grantedProject(of: ["key": "ALPHA-1", "fields": ["summary": "s"]], in: [grantedAlpha]) != nil
+      && AtlassianBinding.grantedProject(of: ["key": "BRAVO-1", "fields": ["project": ["id": "10001"]]], in: [grantedAlpha]) == nil
+      && AtlassianBinding.grantedProject(of: ["key": "BRAVO-1", "fields": [:]], in: [grantedAlpha]) == nil
+      && AtlassianBinding.grantedProject(of: ["key": "ALPHA-1", "fields": ["project": ["id": "99999"]]], in: [grantedAlpha]) == nil)
 let redirect = HTTPAnswer(status: 302, headers: ["location": "https://evil.example"], body: Data())
 check("a 3xx answer to a token request is refused", throwsCode("provider-error") { _ = try IntegrationOAuth.tokens(redirect) })
 check("a 3xx answer of the provider is provider-error", ProviderHTTP.error(redirect)?.code == "provider-error")
@@ -553,13 +581,16 @@ func schema(_ properties: [String], required: [String]) -> [String: Any] {
 var tools: [[String: Any]] = [
     ["name": "atlassianUserInfo", "inputSchema": schema([], required: [])],
     ["name": "getAccessibleAtlassianResources", "inputSchema": schema([], required: [])],
-    ["name": "getVisibleJiraProjects", "inputSchema": schema(["cloudId", "action", "startAt", "maxResults"], required: ["cloudId"])],
+    ["name": "executeRead", "inputSchema": schema(["cloudId", "name", "inputs"], required: ["name"])],
     ["name": "getJiraIssue", "inputSchema": schema(["cloudId", "issueIdOrKey", "fields"], required: ["cloudId", "issueIdOrKey"])],
     ["name": "searchJiraIssuesUsingJql", "inputSchema": schema(["cloudId", "jql", "fields", "maxResults"], required: ["cloudId", "jql"])],
 ]
 check("the five tools pass the shape check", AtlassianBinding.toolShapeIsValid(tools))
 var missing = tools
 missing.remove(at: 3)
+var v1 = tools
+v1[2] = ["name": "getVisibleJiraProjects", "inputSchema": schema(["cloudId", "action", "startAt", "maxResults"], required: ["cloudId"])]
+check("the v1 project tool in place of executeRead fails the shape check", !AtlassianBinding.toolShapeIsValid(v1))
 check("a missing tool fails the shape check", !AtlassianBinding.toolShapeIsValid(missing))
 var extra = tools
 extra[3] = ["name": "getJiraIssue", "inputSchema": schema(["cloudId", "issueIdOrKey", "fields", "expand"], required: ["cloudId", "expand"])]
@@ -671,6 +702,9 @@ let outside: [String: Any] = ["issues": [["key": "BRAVO-1", "fields": ["project"
 check("a search result outside the filter is provider-boundary-violation", throwsCode("provider-boundary-violation") {
     _ = try AtlassianBinding.searchOutput(outside, request: searchRequest, projects: [alpha], connection: withGrant, retrievedAt: "")
 })
+check("a search answer without an issues list is provider-error, not an empty result",
+      throwsCode("provider-error") { _ = try AtlassianBinding.searchOutput(["results": []], request: searchRequest, projects: [alpha], connection: withGrant, retrievedAt: "") }
+      && ((try? AtlassianBinding.searchOutput(["issues": []], request: searchRequest, projects: [alpha], connection: withGrant, retrievedAt: "")) != nil))
 check("statusCategory mapping", AtlassianBinding.statusCategory(["statusCategory": ["key": "new"]]) == "to-do"
       && AtlassianBinding.statusCategory(["statusCategory": ["key": "indeterminate"]]) == "in-progress"
       && AtlassianBinding.statusCategory(["statusCategory": ["key": "other"]]) == "unknown")
@@ -767,8 +801,8 @@ check("an event-stream answer with one message is read", event?["result"] != nil
 // MARK: Release gate
 
 print("release gate")
-check("release builds offer no provider in this build", IntegrationProviders.released.isEmpty
-      && IntegrationProviders.capabilities(testProviders: []).isEmpty)
+check("release builds offer Atlassian without the test switch", IntegrationProviders.released == ["atlassian"]
+      && IntegrationProviders.capabilities(testProviders: []) == ["jira.read": 1])
 check("the test switch turns on Atlassian", IntegrationProviders.capabilities(testProviders: ["atlassian"]) == ["jira.read": 1])
 
 print(failures == 0 ? "unit: all checks passed" : "unit: \(failures) checks failed")

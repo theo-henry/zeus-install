@@ -116,22 +116,32 @@ extension IntegrationBroker {
                                                    resource: resource.absoluteString, http: http)
         guard let refresh = tokens.refresh else { throw IntegrationError("no-offline-access") }
         let granted = tokens.scopes ?? AtlassianBinding.readScopes
-        guard AtlassianBinding.hasReadScopes(granted) else { throw IntegrationError("approval-needed") }
+        guard AtlassianBinding.hasReadScopes(granted) else {
+            IntegrationTrace.log("granted scopes: \(granted.joined(separator: " "))")
+            throw IntegrationError("approval-needed")
+        }
         if Date() > deadline { throw IntegrationError("timeout") }
         // 9: identity, sites, and the tool-shape check.
         let mcp = AtlassianMCPClient(resource: resource, http: http)
         guard AtlassianBinding.toolShapeIsValid(try mcpCall { try mcp.listTools(token: tokens.access) }) else {
             throw IntegrationError("provider-changed")
         }
-        guard case let .value(userValue) = try mcpCall({ try mcp.call(.userInfo, [:], token: tokens.access) }),
+        let userResult = try mcpCall { try mcp.call(.userInfo, [:], token: tokens.access) }
+        guard case let .value(userValue) = userResult,
               let user = userValue as? [String: Any], let accountID = user["account_id"] as? String ?? user["accountId"] as? String
-        else { throw IntegrationError("provider-error") }
-        guard case let .value(sitesValue) = try mcpCall({ try mcp.call(.resources, [:], token: tokens.access) }),
-              let siteList = sitesValue as? [Any] else { throw IntegrationError("provider-error") }
+        else {
+            IntegrationTrace.log("user info answer: \(IntegrationTrace.shape(userResult))")
+            throw IntegrationError("provider-error")
+        }
+        let sitesResult = try mcpCall { try mcp.call(.resources, [:], token: tokens.access) }
+        guard case let .value(sitesValue) = sitesResult, let siteList = AtlassianBinding.siteList(sitesValue) else {
+            IntegrationTrace.log("sites answer: \(IntegrationTrace.shape(sitesResult))")
+            throw IntegrationError("provider-error")
+        }
         let sites: [[String: Any]] = siteList.compactMap { item in
-            guard let site = item as? [String: Any], let id = site["id"] as? String, let url = site["url"] as? String,
+            guard let site = item as? [String: Any], let id = AtlassianBinding.siteID(site), let url = site["url"] as? String,
                   url.hasPrefix("https://") else { return nil }
-            return ["cloudId": id, "name": IntegrationText.clean(site["name"] as? String ?? id), "url": IntegrationOAuth.trimmed(url)]
+            return ["cloudId": id, "name": IntegrationText.clean(site["name"] as? String ?? URL(string: url)?.host ?? id), "url": IntegrationOAuth.trimmed(url)]
         }
         var site: [String: Any]
         if let reconnect {
@@ -140,6 +150,7 @@ extension IntegrationBroker {
             }
             site = same
         } else if sites.isEmpty {
+            IntegrationTrace.log("sites answer without a usable site: \(IntegrationTrace.shape(.value(siteList))) with \(siteList.count) items")
             throw IntegrationError("no-site")
         } else if sites.count == 1 {
             site = sites[0]
@@ -232,11 +243,19 @@ extension IntegrationBroker {
         do {
             try connections.withAccess(connection) { client, token in
                 guard AtlassianBinding.toolShapeIsValid(try client.listTools(token: token)) else { throw IntegrationError("provider-changed") }
-                guard case let .value(user) = try client.call(.userInfo, [:], token: token),
-                      let account = (user as? [String: Any])?["account_id"] as? String ?? (user as? [String: Any])?["accountId"] as? String,
-                      case let .value(sites) = try client.call(.resources, [:], token: token), let list = sites as? [Any]
-                else { throw IntegrationError("provider-error") }
-                let cloudIDs = list.compactMap { ($0 as? [String: Any])?["id"] as? String }
+                let userResult = try client.call(.userInfo, [:], token: token)
+                guard case let .value(user) = userResult,
+                      let account = (user as? [String: Any])?["account_id"] as? String ?? (user as? [String: Any])?["accountId"] as? String
+                else {
+                    IntegrationTrace.log("check user info answer: \(IntegrationTrace.shape(userResult))")
+                    throw IntegrationError("provider-error")
+                }
+                let sitesResult = try client.call(.resources, [:], token: token)
+                guard case let .value(sites) = sitesResult, let list = AtlassianBinding.siteList(sites) else {
+                    IntegrationTrace.log("check sites answer: \(IntegrationTrace.shape(sitesResult))")
+                    throw IntegrationError("provider-error")
+                }
+                let cloudIDs = list.compactMap { ($0 as? [String: Any]).flatMap(AtlassianBinding.siteID) }
                 guard account == connection.accountID, cloudIDs.contains(connection.cloudID) else { throw IntegrationError("needs-sign-in") }
             }
             connections.setState(connection.id, "ready", checked: true)
@@ -254,18 +273,34 @@ extension IntegrationBroker {
                 var projects: [JiraProjectRef] = []
                 var startAt = 0
                 while true {
-                    guard case let .value(page) = try client.call(.visibleProjects, ["cloudId": connection.cloudID, "action": "view",
-                                                                                     "startAt": startAt, "maxResults": 50], token: token),
-                          let object = page as? [String: Any] else { throw IntegrationError("provider-error") }
-                    let values = (object["values"] as? [Any] ?? []).compactMap { item -> JiraProjectRef? in
+                    let pageResult = try client.call(.listProjects, ["cloudId": connection.cloudID,
+                                                                     "inputs": ["startAt": startAt, "maxResults": 50]], token: token)
+                    guard case let .value(page) = pageResult else {
+                        IntegrationTrace.log("project list answer: \(IntegrationTrace.shape(pageResult))")
+                        throw IntegrationError("provider-error")
+                    }
+                    let object = page as? [String: Any] ?? [:]
+                    guard let list = AtlassianBinding.projectList(page) else {
+                        IntegrationTrace.log("project list answer without a values or projects list: \(IntegrationTrace.shape(pageResult))")
+                        throw IntegrationError("provider-error")
+                    }
+                    let values = list.compactMap { item -> JiraProjectRef? in
                         guard let project = item as? [String: Any], let id = project["id"] as? String,
                               let key = project["key"] as? String else { return nil }
                         return JiraProjectRef(id: id, key: IntegrationText.clean(key),
                                               name: IntegrationText.clean(project["name"] as? String ?? key))
                     }
+                    // A page whose items all lack an id or key is a changed shape, not an empty project list.
+                    if !list.isEmpty && values.isEmpty {
+                        IntegrationTrace.log("project list items without id and key: \(IntegrationTrace.shape(.value(list)))")
+                        throw IntegrationError("provider-error")
+                    }
                     projects += values
                     let total = IntegrationJSON.int(object["total"])
-                    let last = IntegrationJSON.bool(object["isLast"]) ?? (values.count < 50 || (total.map { startAt + values.count >= $0 } ?? true))
+                    let isLast = IntegrationJSON.bool(object["isLast"])
+                    // Without isLast and total a full page cannot be told from the last one: say more may exist.
+                    if isLast == nil && total == nil && list.count >= 50 { return (projects, true) }
+                    let last = isLast ?? (values.count < 50 || (total.map { startAt + values.count >= $0 } ?? true))
                     if last || values.isEmpty { return (projects, false) }
                     if projects.count >= 500 { return (Array(projects.prefix(500)), true) }
                     startAt += values.count
