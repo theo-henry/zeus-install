@@ -307,10 +307,18 @@ enum IntegrationGrants {
 
     /// The change from the current grant (nil: none) to the new list of Jira project IDs.
     static func change(current: IntegrationGrant?, to ids: [String]) -> Change {
-        let before = Set(current?.jiraProjects.map(\.id) ?? [])
+        change(before: Set(current?.jiraProjects.map(\.id) ?? []), to: ids, hasGrant: current != nil)
+    }
+
+    /// The same for the Confluence space IDs.
+    static func changeSpaces(current: IntegrationGrant?, to ids: [String]) -> Change {
+        change(before: Set(current?.confluenceSpaces.map(\.id) ?? []), to: ids, hasGrant: current != nil)
+    }
+
+    private static func change(before: Set<String>, to ids: [String], hasGrant: Bool) -> Change {
         let after = Set(ids)
         if after == before { return .none }
-        if current == nil, !after.isEmpty { return .increase(added: ids.filter { !before.contains($0) }) }
+        if !hasGrant, !after.isEmpty { return .increase(added: ids.filter { !before.contains($0) }) }
         let added = ids.filter { !before.contains($0) }
         return added.isEmpty ? .decrease : .increase(added: added)
     }

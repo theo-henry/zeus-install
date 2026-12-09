@@ -63,11 +63,15 @@ const ready = (async () => {
   }
 })();
 
-const lead = {list_connections: 'Zeus could not list the connections', jira_get_issue: 'Zeus could not read the Jira issue', jira_search: 'Zeus could not search Jira'};
+const lead = {list_connections: 'Zeus could not list the connections', jira_get_issue: 'Zeus could not read the Jira issue', jira_search: 'Zeus could not search Jira',
+  confluence_get_page: 'Zeus could not read the Confluence page', confluence_search: 'Zeus could not search Confluence'};
 const tools = () => {
   const list = [{name: 'list_connections', inputSchema: {type: 'object', additionalProperties: false, properties: {}}}];
   if (!helloError && (capabilities['jira.read'] || 0) >= 1) {
     list.push({name: 'jira_get_issue', inputSchema: {type: 'object'}}, {name: 'jira_search', inputSchema: {type: 'object'}});
+  }
+  if (!helloError && (capabilities['confluence.read'] || 0) >= 1) {
+    list.push({name: 'confluence_get_page', inputSchema: {type: 'object'}}, {name: 'confluence_search', inputSchema: {type: 'object'}});
   }
   return list;
 };

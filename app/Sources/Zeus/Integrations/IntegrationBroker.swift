@@ -578,7 +578,32 @@ final class IntegrationBroker {
         do {
             if let left = connections.rateLimitLeft(connection.id) { throw IntegrationError.rateLimited(left) }
             let retrievedAt = IntegrationTime.string()
-            if tool == "jira_get_issue" {
+            if tool == "confluence_get_page" {
+                let request = try AtlassianBinding.confluencePageRequest(arguments)
+                let pageID = try AtlassianBinding.pageID(request, grant: grant, siteURL: connection.siteURL)
+                let value = try providerCall(connection, confluence: true, cancel: cancel) { client, token in
+                    try client.confluencePage(cloudID: connection.cloudID, pageID: pageID, token: token, cancel: cancel)
+                }
+                guard case let .value(raw) = value, let page = raw as? [String: Any] else {
+                    IntegrationTrace.log("page answer: \(IntegrationTrace.shape(value))")
+                    throw IntegrationError("confluence-not-found")
+                }
+                output = try AtlassianBinding.pageOutput(page, request: request, pageID: pageID, grant: grant, connection: connection,
+                                                         retrievedAt: retrievedAt)
+            } else if tool == "confluence_search" {
+                let request = try AtlassianBinding.confluenceSearchRequest(arguments)
+                let spaces = try AtlassianBinding.precheck(request, grant: grant)
+                let cql = AtlassianBinding.confluenceCQL(request, spaces: spaces)
+                let value = try providerCall(connection, confluence: true, cancel: cancel) { client, token in
+                    try client.confluenceSearch(cloudID: connection.cloudID, cql: cql, limit: request.maxResults, token: token, cancel: cancel)
+                }
+                guard case let .value(raw) = value, let result = raw as? [String: Any] else {
+                    IntegrationTrace.log("confluence search answer: \(IntegrationTrace.shape(value))")
+                    throw IntegrationError("provider-error")
+                }
+                output = try AtlassianBinding.searchPagesOutput(result, request: request, spaces: spaces, connection: connection,
+                                                                retrievedAt: retrievedAt)
+            } else if tool == "jira_get_issue" {
                 let request = try AtlassianBinding.issueRequest(arguments)
                 _ = try AtlassianBinding.precheck(request, grant: grant)
                 // 11, 12: credentials and the provider call.
@@ -635,9 +660,9 @@ final class IntegrationBroker {
     }
 
     /// Credentials and the provider call with its limit of 30 seconds. A tool-level error is `not-found` for an issue.
-    private func providerCall(_ connection: IntegrationConnection, cancel: HTTPCancel,
+    private func providerCall(_ connection: IntegrationConnection, confluence: Bool = false, cancel: HTTPCancel,
                               _ body: (AtlassianMCPClient, String) throws -> AtlassianMCPClient.ToolResult) throws -> AtlassianMCPClient.ToolResult {
-        try connections.withAccess(connection) { client, token in
+        try connections.withAccess(connection, confluence: confluence) { client, token in
             if cancel.cancelled { throw IntegrationError("cancelled") }
             return try body(client, token)
         }
@@ -668,13 +693,18 @@ final class IntegrationBroker {
         let (state, body) = queue.sync { registry.read() }
         guard state == .ok, let body else { return unavailable("registry-error", IntegrationError.message(for: "registry-error")) }
         let attempts = signIns.connecting
-        let tools = capabilities["jira.read"] ?? 0 >= 1 ? ["jira_get_issue", "jira_search"] : []
+        let jiraTools = capabilities["jira.read"] ?? 0 >= 1 ? ["jira_get_issue", "jira_search"] : []
         let rows: [[String: Any]] = body.connections.compactMap { connection in
             guard let grant = connection.grant(project: projectID, instance: instance) else { return nil }
+            // Confluence tools are listed only for a connection that holds the Confluence scopes; the others need one Reconnect.
+            let confluenceReady = capabilities["confluence.read"] ?? 0 >= 1 && AtlassianBinding.hasConfluenceScopes(connection.grantedScopes)
+            let tools = jiraTools + (confluenceReady ? ["confluence_get_page", "confluence_search"] : [])
             return ["connection": connection.id, "provider": connection.provider, "displayName": connection.displayName,
                     "account": connection.accountName, "site": ["name": connection.siteName, "url": connection.siteURL],
                     "access": "read", "state": connections.state(connection, connecting: attempts.contains(connection.id)).state,
-                    "tools": tools, "jiraProjects": grant.jiraProjects.map { ["key": $0.key, "name": $0.name] }]
+                    "tools": tools, "jiraProjects": grant.jiraProjects.map { ["key": $0.key, "name": $0.name] },
+                    "confluenceSpaces": grant.confluenceSpaces.map { ["key": $0.key, "name": $0.name] },
+                    "needsReconnect": capabilities["confluence.read"] ?? 0 >= 1 && !confluenceReady]
         }
         audit.record(op: "list", project: projectID, outcome: "ok")
         return ["available": true, "reason": NSNull(), "message": NSNull(),

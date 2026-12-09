@@ -368,13 +368,15 @@ extension IntegrationBroker {
 
     /// Sets the whole list of Jira projects of one Zeus project for one connection. `instance` is the project instance
     /// from the policy query (needed for an increase).
-    func setGrant(connection id: String, project: String, instance: String?, jiraProjects: [JiraProjectRef]) throws {
+    func setGrant(connection id: String, project: String, instance: String?, jiraProjects: [JiraProjectRef],
+                  confluenceSpaces newSpaces: [ConfluenceSpaceRef]? = nil) throws {
         try modify { body in
             guard let index = body.connections.firstIndex(where: { $0.id == id }) else { throw IntegrationError("unknown-connection") }
             var connection = body.connections[index]
             let current = connection.grants.first { $0.project == project }
             let sameInstance = current != nil && (instance == nil || instance == current?.instance)
-            let spaces = sameInstance ? current?.confluenceSpaces ?? [] : []
+            // Omitted spaces keep what the same project instance had; a replacement project never inherits them.
+            let spaces = newSpaces ?? (sameInstance ? current?.confluenceSpaces ?? [] : [])
             if jiraProjects.isEmpty && spaces.isEmpty {
                 connection.grants.removeAll { $0.project == project }
             } else if let current, sameInstance {
@@ -386,7 +388,7 @@ extension IntegrationBroker {
                 guard let instance else { throw IntegrationError("policy-unavailable") }
                 connection.grants.removeAll { $0.project == project }
                 connection.grants.append(IntegrationGrant(project: project, instance: instance, jiraProjects: jiraProjects,
-                                                          grantedAt: IntegrationTime.string()))
+                                                          confluenceSpaces: spaces, grantedAt: IntegrationTime.string()))
             }
             connection.revision += 1
             body.connections[index] = connection
