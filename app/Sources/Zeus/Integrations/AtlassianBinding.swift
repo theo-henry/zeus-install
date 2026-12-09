@@ -1,6 +1,6 @@
 import Foundation
 
-// The Atlassian binding (docs/integrations.md, "Atlassian binding"): the five read operations that Zeus may send, the
+// The Atlassian binding (docs/integrations.md, "Atlassian binding"): the read operations that Zeus may send, the
 // checks of the tool arguments, the JQL that the broker builds, the conversion of Atlassian Document Format to text,
 // the result checks, and the bounds of each answer.
 
@@ -13,22 +13,30 @@ enum AtlassianOperation: String, CaseIterable {
     case listProjects = "executeRead"
     case getIssue = "getJiraIssue"
     case search = "searchJiraIssuesUsingJql"
+    case listSpaces = "listConfluenceSpaces"
+    case getPage = "getConfluenceContent"
+    case searchPages = "searchConfluence"
+
+    var wireName: String { self == .listSpaces ? "executeRead" : rawValue }
 
     /// The arguments that the binding sends.
     var arguments: [String] {
         switch self {
         case .userInfo, .resources: return []
-        case .listProjects: return ["cloudId", "name", "inputs"]
+        case .listProjects, .listSpaces: return ["cloudId", "name", "inputs"]
         case .getIssue: return ["cloudId", "issueIdOrKey", "fields"]
         case .search: return ["cloudId", "jql", "fields", "maxResults"]
+        case .getPage: return ["cloudId", "contentId", "contentUrl", "detail", "content_format"]
+        case .searchPages: return ["cloudId", "cql", "limit", "cursor"]
         }
     }
 }
 
 enum AtlassianBinding {
     static let resource = "https://mcp.atlassian.com/v2/mcp"
-    /// The read scopes that the sign-in asks for: the v2 agent-interface scopes for Jira read and search, `read:me` and `read:account` (the MCP server answers 403 insufficient_scope to user info and sites calls without them) and `offline_access`.
-    static let readScopes = ["read:jira:agent-interface", "search:jira:agent-interface", "read:me", "read:account", "offline_access"]
+    /// The MCP server requires `read:me` and `read:account` for user info and sites, in addition to the product scopes.
+    static let readScopes = ["read:jira:agent-interface", "search:jira:agent-interface", "read:confluence:agent-interface",
+                             "search:confluence:agent-interface", "read:me", "read:account", "offline_access"]
     /// The site list of `getAccessibleAtlassianResources`: v2 answers `{"resources": [...]}` (seen live); a bare list is accepted too.
     static func siteList(_ value: Any) -> [Any]? {
         if let list = value as? [Any] { return list }
@@ -66,11 +74,11 @@ enum AtlassianBinding {
 
     // MARK: Tool-shape check
 
-    /// `tools/list` has the five operations, and each input schema has each argument that the binding sends and
+    /// `tools/list` has the operations, and each input schema has each argument that the binding sends and
     /// requires no other argument.
     static func toolShapeIsValid(_ tools: [[String: Any]]) -> Bool {
         for operation in AtlassianOperation.allCases {
-            guard let tool = tools.first(where: { $0["name"] as? String == operation.rawValue }) else { return false }
+            guard let tool = tools.first(where: { $0["name"] as? String == operation.wireName }) else { return false }
             let schema = tool["inputSchema"] as? [String: Any] ?? [:]
             let properties = schema["properties"] as? [String: Any] ?? [:]
             let required = schema["required"] as? [String] ?? []
@@ -199,6 +207,52 @@ enum AtlassianBinding {
         return SearchRequest(connection: connection, jiraProject: project?.uppercased(), text: text, status: status,
                              statusCategory: category, issueType: types, assignee: assignee, updatedSince: updated,
                              maxResults: maxResults)
+    }
+
+    struct ConfluencePageRequest {
+        let connection: String
+        let page: String
+    }
+
+    struct ConfluenceSearchRequest {
+        let connection: String
+        let text: String
+        let space: String?
+        let updatedSince: String?
+        let maxResults: Int
+    }
+
+    static func confluencePageRequest(_ arguments: [String: Any]) throws -> ConfluencePageRequest {
+        try checkKeys(arguments, allowed: ["connection", "page"])
+        return try ConfluencePageRequest(
+            connection: string(arguments, "connection", pattern: connectionPattern, max: 18, required: true)!,
+            page: string(arguments, "page", max: 2000, required: true)!)
+    }
+
+    static func confluenceSearchRequest(_ arguments: [String: Any]) throws -> ConfluenceSearchRequest {
+        try checkKeys(arguments, allowed: ["connection", "text", "space", "updatedSince", "maxResults"])
+        let connection = try string(arguments, "connection", pattern: connectionPattern, max: 18, required: true)!
+        let text = try string(arguments, "text", max: 200, required: true)!
+        let space = try string(arguments, "space", pattern: "^[A-Za-z0-9~_.-]{1,255}$", max: 255, required: false)
+        let updated = try string(arguments, "updatedSince", pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", max: 10, required: false)
+        if let updated {
+            let parser = DateFormatter()
+            parser.locale = Locale(identifier: "en_US_POSIX")
+            parser.timeZone = TimeZone(secondsFromGMT: 0)
+            parser.dateFormat = "yyyy-MM-dd"
+            parser.isLenient = false
+            guard let date = parser.date(from: updated), parser.string(from: date) == updated else {
+                throw IntegrationError.invalid("updatedSince", "is not a date")
+            }
+        }
+        return try ConfluenceSearchRequest(connection: connection, text: text, space: space, updatedSince: updated,
+                                           maxResults: integer(arguments, "maxResults", min: 1, max: 20, default: 10))
+    }
+
+    static func confluenceCQL(_ request: ConfluenceSearchRequest, spaces: [ConfluenceSpaceRef]) -> String {
+        var clauses = ["space in (\(spaces.map { quote($0.key) }.joined(separator: ", ")))", "text ~ \(quote(request.text))"]
+        if let updated = request.updatedSince { clauses.append("lastmodified >= \(quote(updated))") }
+        return clauses.joined(separator: " AND ") + " ORDER BY lastmodified DESC"
     }
 
     // MARK: Pre-check and JQL

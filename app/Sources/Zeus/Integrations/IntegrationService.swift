@@ -314,6 +314,35 @@ extension IntegrationBroker {
         }
     }
 
+    /// Lists the spaces visible to this connection using the deferred Confluence read tool.
+    func confluenceSpaces(_ connection: IntegrationConnection) throws -> (spaces: [ConfluenceSpaceRef], truncated: Bool) {
+        if let left = connections.rateLimitLeft(connection.id) { throw IntegrationError.rateLimited(left) }
+        do {
+            let result: ([ConfluenceSpaceRef], Bool) = try connections.withAccess(connection) { client, token in
+                let answer = try client.call(.listSpaces, ["cloudId": connection.cloudID, "inputs": ["limit": 50]], token: token)
+                guard case let .value(value) = answer else { throw IntegrationError("provider-error") }
+                let object = value as? [String: Any] ?? [:]
+                guard let list = (value as? [Any]) ?? (object["results"] as? [Any]) ?? (object["spaces"] as? [Any]) else {
+                    IntegrationTrace.log("space list answer: \(IntegrationTrace.shape(answer))")
+                    throw IntegrationError("provider-error")
+                }
+                let spaces = list.compactMap { item -> ConfluenceSpaceRef? in
+                    guard let entry = item as? [String: Any], let id = entry["id"] as? String,
+                          let key = entry["key"] as? String, !id.isEmpty, !key.isEmpty else { return nil }
+                    return ConfluenceSpaceRef(id: id, key: IntegrationText.clean(key),
+                                              name: IntegrationText.clean(entry["name"] as? String ?? key))
+                }
+                guard list.isEmpty || !spaces.isEmpty else { throw IntegrationError("provider-error") }
+                return (Array(spaces.prefix(50)), list.count >= 50 || object["next"] != nil)
+            }
+            connections.setState(connection.id, "ready", checked: true)
+            return result
+        } catch let error as IntegrationError {
+            connections.record(connection.id, error: error)
+            throw error
+        }
+    }
+
     // MARK: Grants, pause, rename, sign-out, reset
 
     /// Sets the whole list of Jira projects of one Zeus project for one connection. `instance` is the project instance

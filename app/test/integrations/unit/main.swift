@@ -162,6 +162,24 @@ let withGrant = connection(grants: [grantA])
 check("a grant applies only with the same instance", withGrant.grant(project: "acme", instance: "p-0000000000000001") != nil
     && withGrant.grant(project: "acme", instance: "p-ffffffffffffffff") == nil)
 
+// Registry edits need no provider or sign-in, so these run on a broker that is never started and has nothing to clean up.
+let grantBroker = IntegrationBroker(
+    config: IntegrationConfig(folder: work + "/grant-edits", workspace: work, commandEnvironment: { [:] }, euProfileFile: { nil },
+                              appVersion: "test", testAtlassianURL: nil, testProviders: ["atlassian"],
+                              followBrowser: true, isProtected: { _ in false }, openBrowser: { _ in }),
+    keychain: MemoryIntegrationKeys(), runner: runner)
+try FileManager.default.createDirectory(atPath: work + "/grant-edits", withIntermediateDirectories: true)
+let grantConnection = "c-0123456789abcdef"
+try grantBroker.modify { body in body.connections.append(connection(grantConnection, grants: [both])) }
+try grantBroker.setGrant(connection: grantConnection, project: "acme", instance: nil, jiraProjects: [])
+let keptSpaces = grantBroker.readRegistry().1?.connection(grantConnection)?.grants.first
+check("a Jira-only removal preserves Confluence access for the same project instance",
+      keptSpaces?.jiraProjects == [] && keptSpaces?.confluenceSpaces == [space])
+try grantBroker.setGrant(connection: grantConnection, project: "acme", instance: "p-replaced", jiraProjects: [bravo])
+let replaced = grantBroker.readRegistry().1?.connection(grantConnection)?.grants.first
+check("a replacement project does not inherit Confluence access",
+      replaced?.instance == "p-replaced" && replaced?.jiraProjects == [bravo] && replaced?.confluenceSpaces == [])
+
 // MARK: Caller authentication
 
 print("caller authentication")
@@ -602,8 +620,13 @@ var tools: [[String: Any]] = [
     ["name": "executeRead", "inputSchema": schema(["cloudId", "name", "inputs"], required: ["name"])],
     ["name": "getJiraIssue", "inputSchema": schema(["cloudId", "issueIdOrKey", "fields"], required: ["cloudId", "issueIdOrKey"])],
     ["name": "searchJiraIssuesUsingJql", "inputSchema": schema(["cloudId", "jql", "fields", "maxResults"], required: ["cloudId", "jql"])],
+    ["name": "getConfluenceContent", "inputSchema": schema(["cloudId", "contentId", "contentUrl", "detail", "content_format"], required: ["cloudId"])],
+    ["name": "searchConfluence", "inputSchema": schema(["cloudId", "cql", "limit", "cursor"], required: ["cloudId", "cql"])],
 ]
-check("the five tools pass the shape check", AtlassianBinding.toolShapeIsValid(tools))
+check("the Jira and Confluence tools pass the shape check", AtlassianBinding.toolShapeIsValid(tools))
+var missingConfluence = tools
+missingConfluence.removeLast()
+check("the approved Confluence binding refuses a missing search tool", !AtlassianBinding.toolShapeIsValid(missingConfluence))
 var missing = tools
 missing.remove(at: 3)
 var v1 = tools
@@ -615,6 +638,19 @@ extra[3] = ["name": "getJiraIssue", "inputSchema": schema(["cloudId", "issueIdOr
 check("an extra required argument fails the shape check", !AtlassianBinding.toolShapeIsValid(extra))
 
 // MARK: Arguments and JQL
+
+let confluenceQuery = try AtlassianBinding.confluenceSearchRequest([
+    "connection": "c-0123456789abcdef", "text": "invoice \"urgent\"", "updatedSince": "2026-11-01", "maxResults": 20
+])
+check("the approved Confluence search quotes every value after the space filter",
+      AtlassianBinding.confluenceCQL(confluenceQuery, spaces: [space]) ==
+      "space in (\"OPS\") AND text ~ \"invoice \\\"urgent\\\"\" AND lastmodified >= \"2026-11-01\" ORDER BY lastmodified DESC")
+check("the model cannot pass CQL to Confluence search", throwsCode("invalid-arguments") {
+    _ = try AtlassianBinding.confluenceSearchRequest(["connection": "c-0123456789abcdef", "text": "invoice", "cql": "space = OPS"])
+})
+check("Confluence search rejects an invalid date", throwsCode("invalid-arguments") {
+    _ = try AtlassianBinding.confluenceSearchRequest(["connection": "c-0123456789abcdef", "text": "invoice", "updatedSince": "2026-02-30"])
+})
 
 print("arguments and JQL")
 check("an issue key goes to upper case", (try? AtlassianBinding.issueRequest(["connection": "c-0123456789abcdef", "issue": "alpha-12"]))?.key == "ALPHA-12")
@@ -781,17 +817,25 @@ check("a connect against the stand-in is done (\(connected["phase"] ?? "no end")
       connected["phase"] as? String == "done")
 let before = signInKeys.inner.secrets[connectedID]
 if let entry = signInBroker.readRegistry().1?.connection(connectedID) {
-    try signInBroker.modify { body in
-        body.connections[0].grants = [both]
+    let listed = try? signInBroker.confluenceSpaces(entry)
+    let pageAnswer = try? signInBroker.connections.withAccess(entry) { client, token in
+        try client.confluencePage(cloudID: entry.cloudID, page: "123456", token: token)
     }
-    try signInBroker.setGrant(connection: entry.id, project: "acme", instance: nil, jiraProjects: [])
-    let keptSpaces = signInBroker.readRegistry().1?.connection(entry.id)?.grants.first
-    check("a Jira-only removal preserves Confluence access for the same project instance",
-          keptSpaces?.jiraProjects == [] && keptSpaces?.confluenceSpaces == [space])
-    try signInBroker.setGrant(connection: entry.id, project: "acme", instance: "p-replaced", jiraProjects: [bravo])
-    let replaced = signInBroker.readRegistry().1?.connection(entry.id)?.grants.first
-    check("a replacement project does not inherit Confluence access",
-          replaced?.instance == "p-replaced" && replaced?.jiraProjects == [bravo] && replaced?.confluenceSpaces == [])
+    let searchAnswer = try? signInBroker.connections.withAccess(entry) { client, token in
+        try client.confluenceSearch(cloudID: entry.cloudID,
+                                    cql: "space in (\"OPS\") AND text ~ \"invoice\" ORDER BY lastmodified DESC",
+                                    limit: 10, token: token)
+    }
+    if case let .value(value) = pageAnswer, let page = value as? [String: Any] {
+        check("the approved Confluence page read asks for full markdown", page["id"] as? String == "123456")
+    } else { check("the approved Confluence page read asks for full markdown", false) }
+    if case let .value(value) = searchAnswer, let result = value as? [String: Any], let pages = result["results"] as? [[String: Any]] {
+        check("the approved Confluence search reaches the stand-in", pages.first?["id"] as? String == "123456")
+    } else { check("the approved Confluence search reaches the stand-in", false) }
+    check("the approved space list uses the Atlassian stand-in", listed?.spaces == [
+        ConfluenceSpaceRef(id: "65538", key: "OPS", name: "Operations"),
+        ConfluenceSpaceRef(id: "65539", key: "TEAM", name: "Team")
+    ] && listed?.truncated == false)
     signInKeys.onWrite = { secret in
         guard secret.connection == connectedID, secret.refreshToken != before?.refreshToken else { return }
         for attempt in signInBroker.signIns.all { _ = signInBroker.cancelSignIn(attempt.id) }

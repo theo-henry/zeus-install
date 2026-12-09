@@ -298,6 +298,16 @@ final class AtlassianMCPClient {
         return tools
     }
 
+    func confluencePage(cloudID: String, page: String, token: String, cancel: HTTPCancel? = nil) throws -> ToolResult {
+        let selector = page.allSatisfy(\.isNumber) ? "contentId" : "contentUrl"
+        return try call(.getPage, ["cloudId": cloudID, selector: page, "detail": "full", "content_format": "markdown"],
+                        token: token, cancel: cancel)
+    }
+
+    func confluenceSearch(cloudID: String, cql: String, limit: Int, token: String, cancel: HTTPCancel? = nil) throws -> ToolResult {
+        try call(.searchPages, ["cloudId": cloudID, "cql": cql, "limit": limit], token: token, cancel: cancel)
+    }
+
     enum ToolResult {
         case value(Any)
         /// The tool answered with `isError`.
@@ -311,14 +321,15 @@ final class AtlassianMCPClient {
         return value
     }
 
-    /// Calls one of the five operations. The result is `structuredContent`, else the first text content parsed as JSON, with
+    /// Calls a binding operation. The result is `structuredContent`, else the first text content parsed as JSON, with
     /// a one-field `data` envelope removed (`unwrapEnvelope`).
     func call(_ operation: AtlassianOperation, _ arguments: [String: Any], token: String, timeout: TimeInterval = 30,
               cancel: HTTPCancel? = nil) throws -> ToolResult {
         try ensureInitialized(token: token, timeout: timeout, cancel: cancel)
         var arguments = arguments
         if operation == .listProjects { arguments["name"] = AtlassianBinding.listProjectsTool }
-        let result = try rpc("tools/call", params: ["name": operation.rawValue, "arguments": arguments], token: token,
+        if operation == .listSpaces { arguments["name"] = operation.rawValue }
+        let result = try rpc("tools/call", params: ["name": operation.wireName, "arguments": arguments], token: token,
                              timeout: timeout, cancel: cancel) ?? [:]
         if IntegrationJSON.bool(result["isError"]) == true { return .toolError }
         if let structured = result["structuredContent"] { return .value(Self.unwrapEnvelope(structured)) }

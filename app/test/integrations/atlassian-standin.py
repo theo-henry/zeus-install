@@ -5,7 +5,7 @@ Python standard library only. Start: python3 atlassian-standin.py --port 0
 It prints one line, {"url": "http://127.0.0.1:<port>"}, and serves until SIGTERM.
 
 It offers OAuth discovery, dynamic client registration, an authorization endpoint without a user interface, tokens with
-refresh rotation, revocation, and a Streamable HTTP MCP endpoint with the five read operations of the Zeus binding and
+refresh rotation, revocation, and a Streamable HTTP MCP endpoint with the read operations of the Zeus binding and
 six write or free-form tools that Zeus must never call. Test data only: no real tenant, no real account.
 
 Control endpoints: GET /_standin/calls, POST /_standin/reset, POST /_standin/scenario (see SCENARIO_DEFAULTS).
@@ -24,7 +24,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlparse
 
-READ_SCOPES = "read:jira:agent-interface search:jira:agent-interface read:me read:account offline_access"
+READ_SCOPES = ("read:jira:agent-interface search:jira:agent-interface read:confluence:agent-interface "
+               "search:confluence:agent-interface read:me read:account offline_access")
 SCENARIO_DEFAULTS = {
     "user": "a",
     "authorize": "ok",
@@ -54,9 +55,14 @@ PROJECTS = {
     "10003": {"id": "10003", "key": "CHARLIE", "name": "Charlie"},
 }
 VISIBLE = {"acct-a": {"10001", "10002"}, "acct-b": {"10003"}}
+SPACES = [{"id": "65538", "key": "OPS", "name": "Operations"},
+          {"id": "65539", "key": "TEAM", "name": "Team"}]
+PAGES = [{"id": "123456", "title": "Operations handbook", "space": SPACES[0],
+          "body": {"markdown": {"value": "# Operations\nThe invoice process."}},
+          "url": "https://alpha.standin.test/wiki/spaces/OPS/pages/123456/Operations-handbook"}]
 
 READ_TOOLS = ["atlassianUserInfo", "getAccessibleAtlassianResources", "executeRead", "getJiraIssue",
-              "searchJiraIssuesUsingJql"]
+              "searchJiraIssuesUsingJql", "getConfluenceContent", "searchConfluence"]
 WRITE_TOOLS = ["addCommentToJiraIssue", "editJiraIssue", "createJiraIssue", "transitionJiraIssue", "search", "fetch"]
 
 
@@ -126,6 +132,11 @@ def tool_schemas(shape):
             ["cloudId", "issueIdOrKey"] + (["expand"] if shape == "extra-required-arg" else []))},
         {"name": "searchJiraIssuesUsingJql", "inputSchema": schema(
             {"cloudId": "string", "jql": "string", "fields": "array", "maxResults": "number", "nextPageToken": "string"}, ["cloudId", "jql"])},
+        {"name": "getConfluenceContent", "inputSchema": schema(
+            {"cloudId": "string", "contentId": "string", "contentUrl": "string", "detail": "string", "content_format": "string"}, ["cloudId"])},
+        {"name": "searchConfluence", "inputSchema": schema(
+            {"cloudId": "string", "cql": "string", "limit": "number", "cursor": "string"}, ["cloudId", "cql"])},
+
     ]
     if shape == "missing-getJiraIssue":
         tools = [tool for tool in tools if tool["name"] != "getJiraIssue"]
@@ -514,6 +525,8 @@ class Handler(BaseHTTPRequestHandler):
         if arguments.get("cloudId") not in [site["id"] for site in SITES.values()]:
             return None
         if name == "executeRead":
+            if arguments.get("name") == "listConfluenceSpaces":
+                return envelope({"results": SPACES})
             if arguments.get("name") != "listJiraProjects":
                 return None
             inputs = arguments.get("inputs") or {}
@@ -529,6 +542,15 @@ class Handler(BaseHTTPRequestHandler):
             if state.scenario["projectsAnswer"] == "unknown":
                 return {"items": page}
             return {"values": page, "startAt": start, "maxResults": count, "total": len(values), "isLast": start + count >= len(values)}
+        if name == "getConfluenceContent":
+            if arguments.get("detail") != "full" or arguments.get("content_format") != "markdown":
+                return None
+            return envelope(next((page for page in PAGES if arguments.get("contentId") == page["id"]
+                                  or arguments.get("contentUrl") == page["url"]), None))
+        if name == "searchConfluence":
+            if arguments.get("cql") != 'space in ("OPS") AND text ~ "invoice" ORDER BY lastmodified DESC':
+                return None
+            return envelope({"results": PAGES[:int(arguments.get("limit", 10))]})
         if name == "getJiraIssue":
             key = str(arguments.get("issueIdOrKey", "")).upper()
             with state.lock:
