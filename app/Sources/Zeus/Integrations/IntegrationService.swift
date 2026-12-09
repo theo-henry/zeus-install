@@ -323,12 +323,14 @@ extension IntegrationBroker {
             guard let index = body.connections.firstIndex(where: { $0.id == id }) else { throw IntegrationError("unknown-connection") }
             var connection = body.connections[index]
             let current = connection.grants.first { $0.project == project }
-            if jiraProjects.isEmpty {
+            let sameInstance = current != nil && (instance == nil || instance == current?.instance)
+            let spaces = sameInstance ? current?.confluenceSpaces ?? [] : []
+            if jiraProjects.isEmpty && spaces.isEmpty {
                 connection.grants.removeAll { $0.project == project }
-            } else if let current, instance == nil || instance == current.instance {
+            } else if let current, sameInstance {
                 connection.grants = connection.grants.map {
                     $0.project == project ? IntegrationGrant(project: project, instance: current.instance, jiraProjects: jiraProjects,
-                                                             grantedAt: IntegrationTime.string()) : $0
+                                                             confluenceSpaces: spaces, grantedAt: IntegrationTime.string()) : $0
                 }
             } else {
                 guard let instance else { throw IntegrationError("policy-unavailable") }

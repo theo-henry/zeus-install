@@ -268,6 +268,9 @@ final class IntegrationRegistryStore {
     /// Call only after a `read` that gave `ok`.
     @discardableResult
     func write(_ body: RegistryBody) throws -> RegistryBody {
+        guard body.connections.allSatisfy({ connection in
+            connection.grants.allSatisfy { $0.confluenceSpaces.count <= IntegrationGrants.maxConfluenceSpaces }
+        }) else { throw IntegrationError.invalid("confluenceSpaces", "has more than 50 items") }
         var next = body
         let existing = try keys.readRegistryKey()
         let item = existing ?? RegistryKeyItem(key: Data(IntegrationRandom.bytes(32)), revision: 0)

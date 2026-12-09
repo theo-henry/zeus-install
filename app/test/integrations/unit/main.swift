@@ -45,6 +45,10 @@ do {
     check("a write adds 1 to the revision and keeps it in the key item", written.revision == 1 && keys.registryKey?.revision == 1)
     let (state, read) = store.read()
     check("the registry reads back with a valid MAC", state == .ok && read == written)
+    var oversized = written
+    oversized.connections[0].grants[0].confluenceSpaces = Array(repeating: ConfluenceSpaceRef(id: "65538", key: "OPS", name: "Operations"), count: 51)
+    check("the approved 50-space limit rejects a write without changing the saved registry",
+          throwsCode("invalid-arguments") { _ = try store.write(oversized) } && store.read().1 == written && keys.registryKey?.revision == 1)
     let text = try String(contentsOfFile: path, encoding: .utf8)
     check("the registry holds no token", !text.contains("refresh") && !text.contains("token"))
     var info = stat()
@@ -138,9 +142,9 @@ let space = ConfluenceSpaceRef(id: "65538", key: "OPS", name: "Operations")
 let both = IntegrationGrant(project: "acme", instance: "p-0000000000000001", jiraProjects: [alpha],
                             confluenceSpaces: [space], grantedAt: "2026-12-05T09:05:00Z")
 check("a Confluence space survives a grant round trip", IntegrationGrant(json: both.json) == both)
-var legacyGrant = both.json
-legacyGrant.removeValue(forKey: "confluenceSpaces")
-check("an existing Jira grant opens without Confluence spaces", IntegrationGrant(json: legacyGrant)?.confluenceSpaces == [])
+let legacyGrant: [String: Any] = ["project": "acme", "instance": "p-0000000000000001",
+    "jiraProjects": [["id": "10001", "key": "ALPHA", "name": "Alpha"]], "grantedAt": "2026-12-05T09:05:00Z"]
+check("the approved version-1 Jira grant remains intact with no Confluence spaces", IntegrationGrant(json: legacyGrant) == grantA)
 var oversizedGrant = both.json
 oversizedGrant["confluenceSpaces"] = Array(repeating: space.json, count: 51)
 check("a grant with more than 50 Confluence spaces is refused", IntegrationGrant(json: oversizedGrant) == nil)
@@ -777,6 +781,17 @@ check("a connect against the stand-in is done (\(connected["phase"] ?? "no end")
       connected["phase"] as? String == "done")
 let before = signInKeys.inner.secrets[connectedID]
 if let entry = signInBroker.readRegistry().1?.connection(connectedID) {
+    try signInBroker.modify { body in
+        body.connections[0].grants = [both]
+    }
+    try signInBroker.setGrant(connection: entry.id, project: "acme", instance: nil, jiraProjects: [])
+    let keptSpaces = signInBroker.readRegistry().1?.connection(entry.id)?.grants.first
+    check("a Jira-only removal preserves Confluence access for the same project instance",
+          keptSpaces?.jiraProjects == [] && keptSpaces?.confluenceSpaces == [space])
+    try signInBroker.setGrant(connection: entry.id, project: "acme", instance: "p-replaced", jiraProjects: [bravo])
+    let replaced = signInBroker.readRegistry().1?.connection(entry.id)?.grants.first
+    check("a replacement project does not inherit Confluence access",
+          replaced?.instance == "p-replaced" && replaced?.jiraProjects == [bravo] && replaced?.confluenceSpaces == [])
     signInKeys.onWrite = { secret in
         guard secret.connection == connectedID, secret.refreshToken != before?.refreshToken else { return }
         for attempt in signInBroker.signIns.all { _ = signInBroker.cancelSignIn(attempt.id) }

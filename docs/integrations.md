@@ -116,6 +116,7 @@ A connection is one account on one Atlassian site.
 Its ID (`c-` and 16 hex characters) never changes; a sign-in with another account or site makes a new connection, or fails with `different-account` at a reconnect.
 
 A grant gives one Zeus project read access to listed Jira projects (by ID, at most 50) of one connection.
+The stored grant may also contain `confluenceSpaces` (at most 50); version-1 grants without that field read as an empty list. This field alone does not enable Confluence.
 It names the Zeus project by its ID and its instance (`clients/<project>/.zeus/instance.json`, made by zeus), so a project that is deleted and made again with the same ID gets no access ("Blocked by project", `project-replaced`).
 A change that adds a Zeus project or a Jira project needs the grant sheet, and the app runs `integrations policy --project` first: a blocked project gets no grant (`project-blocked`).
 A change that only removes applies at once, before the answer.
