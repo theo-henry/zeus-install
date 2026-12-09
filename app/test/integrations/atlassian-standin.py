@@ -519,6 +519,8 @@ class Handler(BaseHTTPRequestHandler):
             page = values[start:start + count]
             if state.scenario["projectsAnswer"] == "wrapped":
                 return {"projects": page}
+            if state.scenario["projectsAnswer"] == "unknown":
+                return {"items": page}
             return {"values": page, "startAt": start, "maxResults": count, "total": len(values), "isLast": start + count >= len(values)}
         if name == "getJiraIssue":
             key = str(arguments.get("issueIdOrKey", "")).upper()

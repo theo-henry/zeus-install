@@ -360,8 +360,13 @@ check("resources list the projects that account A sees", resources and [p["key"]
 standin.scenario(projectsAnswer="wrapped")
 request_id = post({"type": "integration-resources", "connection": connection})
 wrapped = event(tab1, lambda item: item.get("type") == "integration-resources" and item.get("requestId") == request_id)
-check("a project list without a values list is provider-error, not an empty list",
-      wrapped and (wrapped.get("error") or {}).get("code") == "provider-error" and not wrapped.get("jiraProjects"))
+check("a project page in a projects field lists the projects",
+      wrapped and [p["key"] for p in wrapped.get("jiraProjects") or []] == ["ALPHA", "BRAVO"])
+standin.scenario(projectsAnswer="unknown")
+request_id = post({"type": "integration-resources", "connection": connection})
+unknown = event(tab1, lambda item: item.get("type") == "integration-resources" and item.get("requestId") == request_id)
+check("a project list without a values or projects list is provider-error, not an empty list",
+      unknown and (unknown.get("error") or {}).get("code") == "provider-error" and not unknown.get("jiraProjects"))
 standin.scenario(projectsAnswer="ok")
 request_id = post({"type": "integration-grant", "connection": connection, "project": "acme", "jiraProjects": ["10001"]})
 check("the grant sheet shows", press(0, "grant"))
