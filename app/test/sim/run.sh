@@ -52,7 +52,13 @@ mkdir -p "$BIN"
 [ -n "$SHOTS" ] && mkdir -p "$SHOTS"
 
 FAILURES=0
+SKIPPED=0
 pass() { printf '  \033[32mPASS\033[0m %s\n' "$1"; }
+# skip <check> <reason>: a check that this Mac can not run now. It is not a pass; the end of the test counts it.
+skip() {
+  printf '  \033[33mSKIP\033[0m %s (%s)\n' "$1" "$2"
+  SKIPPED=$((SKIPPED + 1))
+}
 # A failed check shows the end of the app's trace, so that a CI log tells what the app did.
 fail() {
   printf '  \033[31mFAIL\033[0m %s\n' "$1"
@@ -82,6 +88,13 @@ for w in list where (w[kCGWindowOwnerPID as String] as? Int) == pid && (w[kCGWin
     print(w[kCGWindowNumber as String] ?? 0, w[kCGWindowName as String] ?? "")
 }
 SWIFT
+# "locked" while the lock screen of this login session shows, else "open". CGSSessionScreenIsLocked is not in the
+# CoreGraphics headers: macOS puts it in the session dictionary only while the screen is locked.
+cat >"$WORK/screen.swift" <<'SWIFT'
+import CoreGraphics
+let session = CGSessionCopyCurrentDictionary() as? [String: Any] ?? [:]
+print((session["CGSSessionScreenIsLocked"] as? Bool) == true ? "locked" : "open")
+SWIFT
 # The quit Apple event that loginwindow sends to each app when macOS logs out.
 cat >"$WORK/logout.swift" <<'SWIFT'
 import Foundation
@@ -94,6 +107,7 @@ SWIFT
 swiftc -O -o "$BIN/act" "$WORK/act.swift" 2>/dev/null
 swiftc -O -o "$BIN/logout" "$WORK/logout.swift" 2>/dev/null
 swiftc -O -o "$BIN/windows" "$WORK/windows.swift" 2>/dev/null
+swiftc -O -o "$BIN/screen" "$WORK/screen.swift" 2>/dev/null
 
 echo "Building the development app"
 APP="$("$APP_DIR/dev-bundle.sh" 2>/dev/null | tail -1)"
@@ -674,7 +688,15 @@ act test-window-layout
 wait_for "window layout: " 10 || true
 normal_tab="$(grep "window layout: " "$TRACE" | tail -1 | sed -n 's/.*fullScreen=false firstTab=\([0-9]*\) toolbar=-.*/\1/p' || true)"
 check "before full screen, the tabs start after the window buttons (at $normal_tab)" '[ -n "$normal_tab" ] && [ "$normal_tab" -gt 60 ]'
+# Behind a locked screen (for example, a test run at night), macOS does not enter full screen: the window stays as it
+# is (fullScreen=false), so the checks would fail for the lock, not for Zeus. A round that starts behind the lock
+# does not run, and says why.
 for round in 1 2; do
+  if [ "$("$BIN/screen")" = locked ]; then
+    skip "full screen ($round): the tabs start at the left edge and the toolbar bar hides" "the screen is locked"
+    skip "after full screen ($round): the tabs start after the window buttons again" "the screen is locked"
+    continue
+  fi
   act test-full-screen
   check "full screen ($round): the tabs start at the left edge and the toolbar bar hides" \
     'sleep 3 && layout_has "fullScreen=true firstTab=12 toolbar=auto-hide"'
@@ -1366,7 +1388,10 @@ check "an EU step that fails without its own message (an EU config folder that c
 stop_app
 
 echo
-if [ "$FAILURES" -eq 0 ]; then
+if [ "$SKIPPED" -gt 0 ]; then printf '\033[33m%s checks did not run (SKIP above).\033[0m\n' "$SKIPPED"; fi
+if [ "$FAILURES" -eq 0 ] && [ "$SKIPPED" -gt 0 ]; then
+  printf '\033[32mAll checks that ran passed.\033[0m\n'
+elif [ "$FAILURES" -eq 0 ]; then
   printf '\033[32mAll checks passed.\033[0m\n'
 else
   printf '\033[31m%s checks failed.\033[0m\n' "$FAILURES"

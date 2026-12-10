@@ -601,7 +601,7 @@ It presses the app's buttons through the debug test actions and checks the trace
    `"show-terminal"` opens a hidden terminal with the keyboard in it, keeps an open terminal open, and from a tab that is not in view does not take the keyboard;
    with the terminal open, a click in the chat box takes the keyboard, and a one-line and a multi-line paste go into the chat box, not into the terminal;
    after a click in the terminal, a paste reaches its session; a tab that shows again gives the keyboard back to the part that had it;
-   in full screen, twice, the tabs start at the left edge and the bar of the title bar hides with the menu bar, and after full screen the tabs start after the window buttons again;
+   in full screen, twice (only on an unlocked screen, see below), the tabs start at the left edge and the bar of the title bar hides with the menu bar, and after full screen the tabs start after the window buttons again;
    a tab with unsent text and no task closes at once; Cmd+W on a tab with a turn asks first (a Claude task), **Cancel** keeps the tab and its turn,
    and the tab closes at once after the turn; closing one tab keeps the others; a tab with an older editor plugin closes at once;
    **Close** on a tab with a turn and a background shell (the question names the Claude task: Claude Code reports `busy` while a turn runs) stops the turn, the shell, and Claude Code at once;
@@ -678,6 +678,10 @@ while it reads and renames in its own workspace and gets a 20 MB response comple
 a lock fails while a program has a vault file open, and the quit locks the vault after the sessions stopped; a cancelled Touch ID keeps it locked, and Touch ID opens it;
 after a crash the next start locks it before anything else; a wrong key does not open it; with an EU profile that names other EU folders, the profile still denies the fixed EU folders and adds the profile's, but not a schema 1 `workspace`, and a schema 2 profile without `workspace` loads;
 and with a Zeus Editor that still runs Standard commands in the Claude Code sandbox, Standard does not start on a Mac with a vault and the app tells the user to update Zeus Editor.
+
+Behind a locked screen (for example, a test run at night), macOS does not enter full screen, so the full screen checks of scenario 1 can not run there.
+Each full screen round that starts while the screen is locked shows its two checks as SKIP with the reason; the test ends with the number of checks that did not run, and they do not fail it.
+On an unlocked screen and in CI, the rounds run as before.
 
 With a folder, it saves a screenshot of each state (only the test app's windows), a recording of the startup animation, and the traces. It needs Screen Recording
 permission for the terminal only for the screenshots.
