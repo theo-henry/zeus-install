@@ -648,7 +648,7 @@ let confluenceQuery = try AtlassianBinding.confluenceSearchRequest([
 ])
 check("the approved Confluence search quotes every value after the space filter",
       AtlassianBinding.confluenceCQL(confluenceQuery, spaces: [space]) ==
-      "space in (\"OPS\") AND text ~ \"invoice \\\"urgent\\\"\" AND lastmodified >= \"2026-11-01\" ORDER BY lastmodified DESC")
+      "space in (\"OPS\") AND type = \"page\" AND text ~ \"invoice \\\"urgent\\\"\" AND lastmodified >= \"2026-11-01\" ORDER BY lastmodified DESC")
 let opsSpace = ConfluenceSpaceRef(id: "65538", key: "OPS", name: "Operations")
 let teamSpace = ConfluenceSpaceRef(id: "65539", key: "TEAM", name: "Team")
 let spacesGrant = IntegrationGrant(project: "acme", instance: "p-0000000000000001", jiraProjects: [], confluenceSpaces: [opsSpace, teamSpace], grantedAt: "")
@@ -978,7 +978,7 @@ if let entry = signInBroker.readRegistry().1?.connection(connectedID) {
     setStandinScenario(["next": ["status": 403]])
     check("a 403 on a Confluence search is confluence-blocked", throwsCode("confluence-blocked") {
         _ = try signInBroker.connections.withAccess(entry, confluence: true) { client, token in
-            try client.confluenceSearch(cloudID: entry.cloudID, cql: "space in (\"OPS\") AND text ~ \"invoice\"", limit: 10, token: token)
+            try client.confluenceSearch(cloudID: entry.cloudID, cql: "space in (\"OPS\") AND type = \"page\" AND text ~ \"invoice\"", limit: 10, token: token)
         }
     })
     let afterBlock = signInBroker.connections.state(entry, connecting: false).state
@@ -989,7 +989,7 @@ if let entry = signInBroker.readRegistry().1?.connection(connectedID) {
     }
     let searchAnswer = try? signInBroker.connections.withAccess(entry, confluence: true) { client, token in
         try client.confluenceSearch(cloudID: entry.cloudID,
-                                    cql: "space in (\"OPS\") AND text ~ \"invoice\" ORDER BY lastmodified DESC",
+                                    cql: "space in (\"OPS\") AND type = \"page\" AND text ~ \"invoice\" ORDER BY lastmodified DESC",
                                     limit: 10, token: token)
     }
     if case let .value(value) = pageAnswer, let page = value as? [String: Any] {

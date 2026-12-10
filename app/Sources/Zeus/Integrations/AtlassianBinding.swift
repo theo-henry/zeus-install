@@ -283,7 +283,8 @@ enum AtlassianBinding {
     }
 
     static func confluenceCQL(_ request: ConfluenceSearchRequest, spaces: [ConfluenceSpaceRef]) -> String {
-        var clauses = ["space in (\(spaces.map { quote($0.key) }.joined(separator: ", ")))", "text ~ \(quote(request.text))"]
+        // Only pages: the provider spends its limit before Zeus drops anything, and recent comments would fill it.
+        var clauses = ["space in (\(spaces.map { quote($0.key) }.joined(separator: ", ")))", "type = \(quote("page"))", "text ~ \(quote(request.text))"]
         if let updated = request.updatedSince { clauses.append("lastmodified >= \(quote(updated))") }
         return clauses.joined(separator: " AND ") + " ORDER BY lastmodified DESC"
     }

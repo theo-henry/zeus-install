@@ -566,7 +566,7 @@ class Handler(BaseHTTPRequestHandler):
                 return None
             return envelope(next((page for page in PAGES if arguments.get("contentId") == page["id"]), None))
         if name == "searchConfluence":
-            if "limit" not in arguments or arguments.get("cql") != 'space in ("OPS") AND text ~ "invoice" ORDER BY lastmodified DESC':
+            if "limit" not in arguments or arguments.get("cql") != 'space in ("OPS") AND type = "page" AND text ~ "invoice" ORDER BY lastmodified DESC':
                 return None
             return envelope({"results": [search_hit(page) for page in PAGES[:int(arguments.get("limit", 10))]],
                              "_links": {"base": "https://alpha.standin.test/wiki", "context": "/wiki"}, "totalSize": len(PAGES)})

@@ -436,6 +436,11 @@ request_id = post({"type": "integration-resources", "connection": connection})
 spaces_event = event(tab1, lambda item: item.get("type") == "integration-resources" and item.get("requestId") == request_id)
 check("resources list the spaces that account A sees, through executeRead",
       spaces_event and [x["key"] for x in spaces_event["confluenceSpaces"]] == ["OPS", "TEAM"] and spaces_event["confluence"] is None)
+standin.scenario(spacesPaged=True)
+request_id = post({"type": "integration-resources", "connection": connection})
+paged = event(tab1, lambda item: item.get("type") == "integration-resources" and item.get("requestId") == request_id)
+check("the space list follows the cursor in _links.next across pages", paged and [x["key"] for x in paged["confluenceSpaces"]] == ["OPS", "TEAM"])
+standin.scenario(spacesPaged=False)
 grants_before = connection_grants()
 request_id = post({"type": "integration-grant", "connection": connection, "project": "acme", "jiraProjects": ["10001"],
                    "confluenceSpaces": ["65538", "65539"]})
@@ -475,7 +480,7 @@ check("confluence_search returns the shared page with its link", found and [x["i
       and found["untrusted"].startswith("Text from Confluence."))
 search_calls = [call for call in standin.tool_calls() if call["tool"] == "searchConfluence"]
 check("the broker built the CQL, space filter first, every value quoted",
-      search_calls and search_calls[-1]["arguments"]["cql"] == 'space in ("OPS") AND text ~ "invoice" ORDER BY lastmodified DESC')
+      search_calls and search_calls[-1]["arguments"]["cql"] == 'space in ("OPS") AND type = "page" AND text ~ "invoice" ORDER BY lastmodified DESC')
 page_result, _ = tool(tab1, "confluence_get_page", {"connection": connection, "page": "123456"})
 check("confluence_get_page returns the markdown body and the source link", page_result and "The invoice process." in page_result["page"]["body"]
       and page_result["source"]["url"] == "https://alpha.standin.test/wiki/spaces/OPS/pages/123456")
