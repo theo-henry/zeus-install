@@ -250,7 +250,7 @@ A small native macOS app (Swift, AppKit, and SwiftUI) that starts Zeus without T
   A finished run shows a macOS banner as the rule's **notify** and the notification settings say; a click opens the results page at that run, and **Continue in a new chat** opens a chat in the rule's project with the result in its message box, not sent.
   At document start, every Zeus page gets `window.zeusApp.automations = {version: 1}`.
   [docs/automations.md](../docs/automations.md) is the contract with Zeus Editor and Zeus: the files, `zeus run`, its exit codes, and the page messages and events.
-- **Integrations.** Settings > Integrations of Zeus Editor connects the apps that a chat can read, shared per client project: Jira Cloud, read only, first (`Sources/Zeus/Integrations`).
+- **Integrations.** Settings > Integrations of Zeus Editor connects the apps that a chat can read, shared per client project: Jira Cloud and Confluence, and Microsoft 365 (SharePoint and OneDrive, off in release builds until its live check), read only (`Sources/Zeus/Integrations`).
   A broker in the app serves a Unix socket in `~/Library/Application Support/Zeus/Integrations`; each Standard tab gets its path, and the MCP adapter of the tab's Claude Code asks the broker for each read.
   The broker authenticates each caller by its place in the process tree, asks zeus for the chat's project and policy for each call, checks the project grant, calls Atlassian, and returns a bounded excerpt with its source URL.
   The sign-in (OAuth with PKCE, in the system browser) keeps its refresh token in the login keychain; the connections and their grants are in `registry.json`, signed with a key in the keychain.
@@ -315,6 +315,7 @@ With it, `ZEUS_APP_TEST_BANNER_PERMISSION=granted|denied|not-determined` gives t
 `ZEUS_APP_TEST_KEYCHAIN=/path/to/file.keychain-db` keeps the EU vault key and the integration items in that keychain file instead of the login keychain.
 `ZEUS_APP_TEST_KEYCHAIN_NO_UI=1` turns each macOS keychain question of the integrations into `keychain-unavailable`.
 `ZEUS_APP_TEST_PROVIDERS=atlassian` turns on the Atlassian provider of the integrations, which release builds do not offer yet.
+`ZEUS_APP_TEST_PROVIDERS=microsoft`, `ZEUS_APP_TEST_MICROSOFT_URL` and `ZEUS_APP_TEST_MICROSOFT_CLIENT_ID` turn on Microsoft 365 with a stand-in (`app/test/integrations/microsoft-standin.py`).
 `ZEUS_APP_TEST_ATLASSIAN_URL=http://127.0.0.1:<port>` replaces the Atlassian endpoint and its pinned hosts with a stand-in (`app/test/integrations/atlassian-standin.py`).
 `ZEUS_APP_TEST_INTEGRATIONS_BROWSER=follow` makes the app follow the sign-in URL itself instead of opening the browser.
 `ZEUS_APP_DEFAULTS_SUITE=<domain>` makes the app read and write its settings (`setupDone`, `showMenuBar`, the dictation settings, and the notification settings) in that defaults domain instead of `io.github.theo-henry.zeus`.

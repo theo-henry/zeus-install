@@ -25,7 +25,7 @@ extension IntegrationBroker {
 
     /// Starts a sign-in after the connect or reconnect sheet. `progress` gets each `integration-connect-progress` event
     /// (any queue). Returns the attempt ID at once; the sign-in runs on the work queue.
-    func signIn(provider: String, reconnect: IntegrationConnection?, progress: @escaping ([String: Any]) -> Void) -> String {
+    func signIn(provider: String, reconnect: IntegrationConnection?, organization: String? = nil, progress: @escaping ([String: Any]) -> Void) -> String {
         let attempt = SignInAttempt(provider: provider, connection: reconnect?.id)
         if let older = signIns.start(attempt) {
             older.cancel()
@@ -36,7 +36,9 @@ extension IntegrationBroker {
             let started = Date()
             let op = reconnect == nil ? "connect" : "reconnect"
             do {
-                let (connection, notice) = try runSignIn(attempt, reconnect: reconnect, progress: progress)
+                let (connection, notice) = provider == MicrosoftBinding.providerID
+                    ? try runMicrosoftSignIn(attempt, reconnect: reconnect, organization: organization, progress: progress)
+                    : try runSignIn(attempt, reconnect: reconnect, progress: progress)
                 attempt.phase = "done"
                 progress(event(attempt, phase: "done", connection: connection, notice: notice))
                 audit.record(op: op, connection: connection, outcome: "ok", ms: Int(Date().timeIntervalSince(started) * 1000))
@@ -214,6 +216,105 @@ extension IntegrationBroker {
         return (connectionID, existing != nil && reconnect == nil ? "already-connected" : nil)
     }
 
+    /// The Microsoft 365 sign-in: Entra's authorization code with PKCE and a `localhost` redirect, then Graph reads that name the
+    /// account and the organization. Returns the connection ID and the notice.
+    private func runMicrosoftSignIn(_ attempt: SignInAttempt, reconnect: IntegrationConnection?, organization: String?,
+                                    progress: @escaping ([String: Any]) -> Void) throws -> (String, String?) {
+        let endpoints = connections.microsoft
+        // A reconnect stays in the organization of its connection; a new connection takes what the consultant typed.
+        let authority = try reconnect.map { $0.cloudID } ?? MicrosoftBinding.authority(organization: organization)
+        guard !endpoints.clientID.isEmpty else { throw IntegrationError("provider-error") }
+        let listener = try LoopbackListener()
+        attempt.listener = listener
+        let redirect = listener.localhostRedirectURI
+        let deadline = Date().addingTimeInterval(300)
+        let state = IntegrationRandom.base64url(32)
+        let pkce = PKCE.make()
+        guard let url = MicrosoftOAuth.authorizationURL(endpoints, authority: authority, redirect: redirect, state: state, pkce: pkce)
+        else { throw IntegrationError("provider-error") }
+        if attempt.cancelled { throw IntegrationError("cancelled") }
+        progress(event(attempt, phase: "browser"))
+        if config.followBrowser {
+            work.async { URLSession.shared.dataTask(with: url).resume() }
+        } else {
+            DispatchQueue.main.async { self.config.openBrowser(url) }
+        }
+        guard let query = listener.wait(until: deadline) else {
+            throw IntegrationError(attempt.cancelled ? "cancelled" : "timeout")
+        }
+        listener.cancel()
+        let code = try MicrosoftOAuth.code(from: query, state: state)
+        attempt.phase = "exchanging"
+        progress(event(attempt, phase: "exchanging"))
+        let tokens = try MicrosoftOAuth.exchange(endpoints, authority: authority, code: code, redirect: redirect,
+                                                 verifier: pkce.verifier, http: http)
+        guard let refresh = tokens.refresh else { throw IntegrationError("no-offline-access") }
+        let granted = tokens.scopes ?? MicrosoftBinding.graphScopes
+        guard MicrosoftBinding.hasReadScopes(granted) else {
+            IntegrationTrace.log("granted scopes: \(granted.joined(separator: " "))")
+            throw IntegrationError("approval-needed")
+        }
+        if Date() > deadline { throw IntegrationError("timeout") }
+        // The id_token names the organization (`tid`) and the account (`oid`); Graph confirms that the account can read.
+        guard let claims = MicrosoftBinding.claims(idToken: tokens.idToken), let tenant = claims["tid"] as? String,
+              let accountID = claims["oid"] as? String, MicrosoftBinding.isGUID(tenant), !accountID.isEmpty
+        else { throw IntegrationError("no-organization") }
+        if authority != MicrosoftBinding.defaultAuthority, MicrosoftBinding.isGUID(authority), authority.lowercased() != tenant.lowercased() {
+            throw IntegrationError("provider-error")
+        }
+        let graph = self.graph
+        let me = try graphCall { try graph.me(token: tokens.access) }
+        let root = try graphCall { try graph.rootSite(token: tokens.access) }
+        if let reconnect {
+            guard accountID == reconnect.accountID, tenant == reconnect.cloudID else { throw IntegrationError("different-account") }
+        }
+        if attempt.cancelled { throw IntegrationError("cancelled") }
+        let (registryState, body) = readRegistry()
+        guard registryState == .ok, let body else { throw IntegrationError("registry-error") }
+        let existing = reconnect ?? body.connections.first { $0.provider == attempt.provider && $0.accountID == accountID && $0.cloudID == tenant }
+        let connectionID = existing?.id ?? IntegrationIDs.newConnection()
+        let issuer = MicrosoftOAuth.issuer(endpoints, tenant: tenant)
+        let resource = "https://graph.microsoft.com"
+        let secret = ConnectionSecret(connection: connectionID, provider: attempt.provider, issuer: issuer, resource: resource,
+                                      clientID: endpoints.clientID, accountID: accountID, cloudID: tenant, refreshToken: refresh,
+                                      savedAt: IntegrationTime.string())
+        let host = MicrosoftBinding.addressParts(root.url)?.host ?? tenant
+        let organizationName = root.name.isEmpty ? host : root.name
+        let hadSecret = (try? keys.readSecret(connectionID)) ?? nil
+        try keys.writeSecret(secret, siteName: organizationName)
+        do {
+            try modify { body in
+                if attempt.cancelled { throw IntegrationError("cancelled") }
+                if let index = body.connections.firstIndex(where: { $0.id == connectionID }) {
+                    body.connections[index].issuer = issuer
+                    body.connections[index].grantedScopes = granted
+                    if reconnect != nil { body.connections[index].revision += 1 }
+                } else {
+                    if reconnect != nil { throw IntegrationError("unknown-connection") }
+                    body.connections.append(IntegrationConnection(
+                        id: connectionID, provider: attempt.provider, displayName: "\(organizationName) SharePoint", issuer: issuer,
+                        resource: resource, accountID: accountID, accountName: me.name, accountEmail: me.mail, cloudID: tenant,
+                        siteURL: root.url, siteName: organizationName, grantedScopes: granted, createdAt: IntegrationTime.string()))
+                }
+            }
+        } catch {
+            queue.sync {
+                let (state, now) = registry.read()
+                let gone = state == .ok && now?.connection(connectionID) == nil
+                if let hadSecret, !gone { try? keys.writeSecret(hadSecret, siteName: organizationName) } else { try? keys.deleteSecret(connectionID) }
+            }
+            throw error
+        }
+        connections.signedIn(connectionID, tokens: tokens)
+        connections.setState(connectionID, "idle")
+        return (connectionID, existing != nil && reconnect == nil ? "already-connected" : nil)
+    }
+
+    /// A Graph call of the sign-in: HTTP 401 is a provider error here (the token is new).
+    private func graphCall<T>(_ body: () throws -> T) throws -> T {
+        do { return try body() } catch is MicrosoftGraphClient.Unauthorized { throw IntegrationError("provider-error") }
+    }
+
     /// An MCP call of the sign-in: HTTP 401 is a provider error here (the token is new).
     private func mcpCall<T>(_ body: () throws -> T) throws -> T {
         do { return try body() } catch is AtlassianMCPClient.Unauthorized { throw IntegrationError("provider-error") }
@@ -239,7 +340,8 @@ extension IntegrationBroker {
     /// `integration-check`: refreshes the token when needed, reads the account and the sites, runs the tool-shape check,
     /// and confirms that the account and the site did not change. During `rate-limited` it calls nothing.
     func check(_ connection: IntegrationConnection) throws {
-        if let left = connections.rateLimitLeft(connection.id) { throw IntegrationError.rateLimited(left) }
+        if let left = connections.rateLimitLeft(connection.id) { throw IntegrationError.rateLimited(left, provider: connection.provider) }
+        if connection.provider == MicrosoftBinding.providerID { return try checkMicrosoft(connection) }
         do {
             try connections.withAccess(connection) { client, token in
                 guard AtlassianBinding.toolShapeIsValid(try client.listTools(token: token)) else { throw IntegrationError("provider-changed") }
@@ -263,6 +365,73 @@ extension IntegrationBroker {
             connections.record(connection.id, error: error)
             throw error
         }
+    }
+
+    /// The Microsoft check: a token, the account, and the organization, which must be those of the sign-in.
+    private func checkMicrosoft(_ connection: IntegrationConnection) throws {
+        do {
+            let graph = self.graph
+            try connections.withGraph(connection, graph: graph) { token in
+                let me = try graph.me(token: token)
+                let root = try graph.rootSite(token: token)
+                guard me.id == connection.accountID, MicrosoftBinding.addressParts(root.url)?.host
+                        == MicrosoftBinding.addressParts(connection.siteURL)?.host else { throw IntegrationError("needs-sign-in") }
+            }
+            connections.setState(connection.id, "ready", checked: true)
+        } catch let error as IntegrationError {
+            let named = error.forProvider(connection.provider)
+            connections.record(connection.id, error: named)
+            throw named
+        }
+    }
+
+    /// The SharePoint sites and the OneDrive folders that the account can see, for the Change access sheet.
+    func microsoftResources(_ connection: IntegrationConnection) throws
+        -> (sites: [MicrosoftResourceRef], sitesTruncated: Bool, folders: [MicrosoftResourceRef], foldersTruncated: Bool) {
+        if let left = connections.rateLimitLeft(connection.id) { throw IntegrationError.rateLimited(left, provider: connection.provider) }
+        do {
+            let graph = self.graph
+            let result = try connections.withGraph(connection, graph: graph) { token in
+                (try graph.sites(token: token), try graph.folders(token: token))
+            }
+            connections.setState(connection.id, "ready", checked: true)
+            return (result.0.sites, result.0.truncated, result.1.folders, result.1.truncated)
+        } catch let error as IntegrationError {
+            let named = error.forProvider(connection.provider)
+            connections.record(connection.id, error: named)
+            throw named
+        }
+    }
+
+    /// Sets the whole list of SharePoint sites and OneDrive folders of one Zeus project for one Microsoft connection.
+    func setMicrosoftGrant(connection id: String, project: String, instance: String?, sites: [MicrosoftResourceRef],
+                           folders: [MicrosoftResourceRef]) throws {
+        guard sites.count <= IntegrationGrants.maxSharePointSites, folders.count <= IntegrationGrants.maxOneDriveFolders else {
+            throw IntegrationError.invalid("grant", "too many sites or folders")
+        }
+        try modify { body in
+            guard let index = body.connections.firstIndex(where: { $0.id == id }) else { throw IntegrationError("unknown-connection") }
+            var connection = body.connections[index]
+            let current = connection.grants.first { $0.project == project }
+            let sameInstance = current != nil && (instance == nil || instance == current?.instance)
+            if sites.isEmpty && folders.isEmpty {
+                connection.grants.removeAll { $0.project == project }
+            } else if let current, sameInstance {
+                connection.grants = connection.grants.map {
+                    $0.project == project ? IntegrationGrant(project: project, instance: current.instance, jiraProjects: [],
+                                                             sharepointSites: sites, oneDriveFolders: folders,
+                                                             grantedAt: IntegrationTime.string()) : $0
+                }
+            } else {
+                guard let instance else { throw IntegrationError("policy-unavailable") }
+                connection.grants.removeAll { $0.project == project }
+                connection.grants.append(IntegrationGrant(project: project, instance: instance, jiraProjects: [], sharepointSites: sites,
+                                                          oneDriveFolders: folders, grantedAt: IntegrationTime.string()))
+            }
+            connection.revision += 1
+            body.connections[index] = connection
+        }
+        audit.record(op: "grant", connection: id, project: project, outcome: "ok")
     }
 
     /// `integration-resources`: the Jira projects that the account can see on the site, at most 500, 50 for each call.
@@ -419,7 +588,7 @@ extension IntegrationBroker {
         }
         let secret = connections.remove(id)
         audit.record(op: "sign-out", connection: id, outcome: "ok")
-        if let secret, let issuer {
+        if let secret, let issuer, secret.provider != MicrosoftBinding.providerID {
             work.async { [self] in
                 if let endpoints = try? connections.endpoints(issuer: issuer), let revocation = endpoints.revocation {
                     IntegrationOAuth.revoke(revocation, client: secret.clientID, refreshToken: secret.refreshToken, http: http)
@@ -438,7 +607,7 @@ extension IntegrationBroker {
             var ids = Set((try? keys.secretConnections()) ?? [])
             if case let (.ok, body?) = registry.read() { ids.formUnion(body.connections.map(\.id)) }
             for id in ids {
-                if let secret = connections.remove(id) {
+                if let secret = connections.remove(id), secret.provider != MicrosoftBinding.providerID {
                     work.async { [self] in
                         if let endpoints = try? connections.endpoints(issuer: secret.issuer), let revocation = endpoints.revocation {
                             IntegrationOAuth.revoke(revocation, client: secret.clientID, refreshToken: secret.refreshToken, http: http)

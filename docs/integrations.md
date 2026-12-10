@@ -191,6 +191,19 @@ The whole result has at most 32,000 characters; the oldest comments go first, th
 `offline` and `rate-limited` never mean that the consultant is signed out.
 During `rate-limited`, calls and checks wait without a provider call.
 
+## 5b. Microsoft 365 binding
+
+Provider `microsoft` (Microsoft 365, read only) reads SharePoint sites and OneDrive folders through Microsoft Graph. It follows the wire contract of Zeus Editor (`docs/integrations.md` there): capability `sharepoint.read`, tools `sharepoint_search` and `sharepoint_get_file`, grants with `sharepointSites` and `oneDriveFolders` (at most 50 each, `{id, name}`), one connection per organization, and a selected OneDrive folder holds everything below it.
+
+- **Sign-in.** An Entra public client (authorization code with PKCE, redirect `http://localhost:<port>/callback` on a listener bound to 127.0.0.1; Entra matches `localhost` with any port and does not match `127.0.0.1`). There is no dynamic client registration and no revocation endpoint, so sign-out only forgets the token, and the Keychain item holds the Apolix client ID (`MicrosoftBinding.builtInClientID`). Scopes: `openid`, `offline_access`, and under `https://graph.microsoft.com/` `User.Read`, `Sites.Read.All` and `Files.Read.All`. `Files.Read.All` is needed because OneDrive's `/me/drive` is not covered by `Sites.Read.All`; the administrator's consent request must name it. An answer that grants fewer scopes is `approval-needed`.
+- **Organization.** The page sends only the provider, so the app's Connect sheet has a text field: empty signs in to the consultant's own organization (authority `organizations`), a domain such as `client.com` or a tenant ID signs in to that organization, anything else is `invalid-organization` before the browser opens. The `tid` of the identity token is the connection's `cloudID` and its `oid` the account ID; the Graph calls that follow (`/me`, `/sites/root`) confirm the account can read. A client's organization is a connection of its own. A reconnect stays in the connection's organization and must be the same account (`different-account`).
+- **Registry.** The connection has issuer `<login>/<tid>/v2.0`, resource `https://graph.microsoft.com`, the root SharePoint address as `siteURL`, and the organization's name as `siteName`. A grant adds `sharepointSites` and `oneDriveFolders`, each `{id, name, url}`; the fields are written only when not empty, so a registry without Microsoft keeps its shape and MAC. A folder ID is `<driveId>:<itemId>`.
+- **Enforcement.** Every address is checked by host and path parts (no `.`/`..` parts, also written `%2e`, no port, no user name, https only). A grant on a site at the root of a host does not hold `/sites/`, `/teams/` or `/personal/`. The broker builds the search (KQL `path:` clauses of the grant, `IsDocument:true`, each word of the model's text quoted, `filetype:`, `LastModifiedTime>=`) and drops every hit outside the grant, counted in the audit. A file is read only after its metadata `webUrl` lies in the grant (`out-of-grant`); an item or drive other than the one asked for is `provider-boundary-violation`.
+- **Files.** Word, PowerPoint and Excel files are fetched as PDF (`?format=pdf`); PDF text is read in a child process of the app (its own executable with `--integrations-pdf-text`, PDFKit, an empty environment, a 20-second limit and a 1 MB output cap); `txt`, `md` and `csv` are read directly. The limit is 25 MiB; the text is cut to 12,000 characters. The Graph download redirect is read by hand, checked against Microsoft's hosts, and sent without the bearer token.
+- **Output.** `sharepoint_search` returns `{untrusted, files[{id, name, site, updated, snippet, url}]}`; `sharepoint_get_file` returns `{untrusted, url, text}`.
+- **Compatibility.** The status event carries a `capabilities` map. Microsoft appears (provider, attempts, connections, grants, `integration-resources` lists) only for a page whose `integrations-status` request said `microsoft: 1`, and only for an adapter whose `hello` says `client.build` 186 or later on a channel with `sharepoint.read`; `list_connections` rows of Microsoft carry `sharepointSites` and `oneDriveFolders` and no `confluenceSpaces` or `needsReconnect`.
+- **Release gate.** `IntegrationProviders.microsoftReleased` is false and `MicrosoftBinding.builtInClientID` is empty until Apolix's administrator has registered Zeus and a live check on a real organization passed. A debug build turns it on with `ZEUS_APP_TEST_PROVIDERS=microsoft`, and may use `ZEUS_APP_TEST_MICROSOFT_URL` (a stand-in) and `ZEUS_APP_TEST_MICROSOFT_CLIENT_ID` (a client of a test).
+
 ## 6. Settings page bridge
 
 At document start, every Zeus page gets `window.zeusApp.integrations = {version: 1}`.
@@ -248,14 +261,16 @@ Release builds ignore these (`DebugEnvironment`).
 
 | Switch | Effect |
 |---|---|
-| `ZEUS_APP_TEST_PROVIDERS=atlassian` | Turns on the Atlassian provider, Confluence included. |
+| `ZEUS_APP_TEST_PROVIDERS=atlassian` | Turns on the Atlassian provider, Confluence included. `microsoft` turns on Microsoft 365. |
+| `ZEUS_APP_TEST_MICROSOFT_URL=http://127.0.0.1:<port>` | The Microsoft stand-in origin for sign-in, Graph (`/v1.0`) and downloads. `http` is allowed only for 127.0.0.1. |
+| `ZEUS_APP_TEST_MICROSOFT_CLIENT_ID=<id>` | The Entra client ID of a test, in place of the built-in one. |
 | `ZEUS_APP_TEST_SHEET_TEXT=<file>` | Debug builds append the title and text of each sheet to this file, one JSON line each. |
 | `ZEUS_APP_TEST_ATLASSIAN_URL=http://127.0.0.1:<port>` | The stand-in origin: the resource origin and the only pinned host. `http` is allowed only for 127.0.0.1. |
 | `ZEUS_APP_TEST_INTEGRATIONS_BROWSER=follow` | The app follows the authorization URL itself, in place of the system browser. |
 | `ZEUS_APP_TEST_KEYCHAIN=<file>` | The keychain file of a test, for the integration items too. |
 | `ZEUS_APP_TEST_KEYCHAIN_NO_UI=1` | A needed macOS keychain question becomes `keychain-unavailable`. |
 
-Debug test actions: `test-integration-sheet:<n>` presses button `n` of the open sheet (0 is Cancel), `test-integration-sheet-key` sends Return to it, `test-integration-frame-post:<json>` posts from an artifact frame, `test-integration-open-popup` and `test-integration-popup-post:<json>` post from a Zeus Editor pop-up, and `test-integration-navigate:<url>` loads another page in the last tab.
+Debug test actions: `test-integration-sheet:<n>` presses button `n` of the open sheet (0 is Cancel), `test-integration-sheet-key` sends Return to it, `test-integration-sheet-text:<text>` types into the organization field of the Microsoft Connect sheet, `test-integration-frame-post:<json>` posts from an artifact frame, `test-integration-open-popup` and `test-integration-popup-post:<json>` post from a Zeus Editor pop-up, and `test-integration-navigate:<url>` loads another page in the last tab.
 
 ## 8. Provider release gate
 
@@ -293,4 +308,6 @@ Each test uses only stand-ins: no real tenant and no real account.
 - `app/test/sim/run.sh --integrations` checks the bridge and the sheets in the real app: messages from a review pop-up, an artifact frame, or a page of another `127.0.0.1` port are ignored; Return presses Cancel; an increase without **Share** changes nothing; a decrease applies before the answer; **Open in a new tab** opens a new tab that resumes the session with the draft and then closes the old tab and its Claude Code, keeps the old tab when the resume fails or the old tab becomes busy meanwhile, and refuses a busy tab and a tab whose launcher does not answer.
   `app/test/sim/run.sh --eu-simple` checks that an EU tab gets only the `eu` status and that EU sessions get no socket.
 
-Not tested here: the real Atlassian endpoint and a real Jira tenant (checked live once before release, see section 8, and not in the automated tests), and the release test with the installed Claude Code, Zeus, and Zeus Editor together.
+- `app/test/integrations/microsoft-standin.py` stands in for Entra and Graph: two organizations, a site and a OneDrive folder tree, search, downloads behind a redirect, and a real one-page PDF.
+
+Not tested here: the real Microsoft endpoints and a real Microsoft 365 organization (checked live before release), the real Atlassian endpoint and a real Jira tenant (checked live once before release, see section 8, and not in the automated tests), and the release test with the installed Claude Code, Zeus, and Zeus Editor together.

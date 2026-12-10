@@ -31,18 +31,30 @@ struct IntegrationGrant: Equatable {
     var instance: String
     var jiraProjects: [JiraProjectRef]
     var confluenceSpaces: [ConfluenceSpaceRef]
+    /// Microsoft 365: the shared SharePoint sites, and the OneDrive folders with everything below them.
+    var sharepointSites: [MicrosoftResourceRef]
+    var oneDriveFolders: [MicrosoftResourceRef]
     var grantedAt: String
 
     var json: [String: Any] {
-        ["project": project, "instance": instance, "jiraProjects": jiraProjects.map(\.json),
-         "confluenceSpaces": confluenceSpaces.map(\.json), "grantedAt": grantedAt]
+        var result: [String: Any] = ["project": project, "instance": instance, "jiraProjects": jiraProjects.map(\.json),
+                                     "confluenceSpaces": confluenceSpaces.map(\.json), "grantedAt": grantedAt]
+        // Only a Microsoft grant has these fields, so that a registry of Atlassian connections keeps its earlier shape.
+        if !sharepointSites.isEmpty || !oneDriveFolders.isEmpty {
+            result["sharepointSites"] = sharepointSites.map(\.json)
+            result["oneDriveFolders"] = oneDriveFolders.map(\.json)
+        }
+        return result
     }
 
-    init(project: String, instance: String, jiraProjects: [JiraProjectRef], confluenceSpaces: [ConfluenceSpaceRef] = [], grantedAt: String) {
+    init(project: String, instance: String, jiraProjects: [JiraProjectRef], confluenceSpaces: [ConfluenceSpaceRef] = [],
+         sharepointSites: [MicrosoftResourceRef] = [], oneDriveFolders: [MicrosoftResourceRef] = [], grantedAt: String) {
         self.project = project
         self.instance = instance
         self.jiraProjects = jiraProjects
         self.confluenceSpaces = confluenceSpaces
+        self.sharepointSites = sharepointSites
+        self.oneDriveFolders = oneDriveFolders
         self.grantedAt = grantedAt
     }
 
@@ -61,7 +73,16 @@ struct IntegrationGrant: Equatable {
         }
         let spaces = spacesList.compactMap(ConfluenceSpaceRef.init(json:))
         guard spaces.count == spacesList.count else { return nil }
-        self.init(project: project, instance: instance, jiraProjects: projects, confluenceSpaces: spaces, grantedAt: grantedAt)
+        func resources(_ field: String, limit: Int) -> [MicrosoftResourceRef]? {
+            guard let raw = object[field] else { return [] }
+            guard let list = raw as? [Any], list.count <= limit else { return nil }
+            let refs = list.compactMap(MicrosoftResourceRef.init(json:))
+            return refs.count == list.count ? refs : nil
+        }
+        guard let sites = resources("sharepointSites", limit: IntegrationGrants.maxSharePointSites),
+              let folders = resources("oneDriveFolders", limit: IntegrationGrants.maxOneDriveFolders) else { return nil }
+        self.init(project: project, instance: instance, jiraProjects: projects, confluenceSpaces: spaces, sharepointSites: sites,
+                  oneDriveFolders: folders, grantedAt: grantedAt)
     }
 }
 
@@ -271,6 +292,11 @@ final class IntegrationRegistryStore {
         guard body.connections.allSatisfy({ connection in
             connection.grants.allSatisfy { $0.confluenceSpaces.count <= IntegrationGrants.maxConfluenceSpaces }
         }) else { throw IntegrationError.invalid("confluenceSpaces", "has more than 50 items") }
+        guard body.connections.allSatisfy({ connection in
+            connection.grants.allSatisfy {
+                $0.sharepointSites.count <= IntegrationGrants.maxSharePointSites && $0.oneDriveFolders.count <= IntegrationGrants.maxOneDriveFolders
+            }
+        }) else { throw IntegrationError.invalid("sharepointSites", "has more than 50 items") }
         var next = body
         let existing = try keys.readRegistryKey()
         let item = existing ?? RegistryKeyItem(key: Data(IntegrationRandom.bytes(32)), revision: 0)
@@ -296,6 +322,8 @@ final class IntegrationRegistryStore {
 enum IntegrationGrants {
     static let maxJiraProjects = 50
     static let maxConfluenceSpaces = 50
+    static let maxSharePointSites = 50
+    static let maxOneDriveFolders = 50
 
     enum Change: Equatable {
         /// Only removes: applies at once.
@@ -313,6 +341,15 @@ enum IntegrationGrants {
     /// The same for the Confluence space IDs.
     static func changeSpaces(current: IntegrationGrant?, to ids: [String]) -> Change {
         change(before: Set(current?.confluenceSpaces.map(\.id) ?? []), to: ids, hasGrant: current != nil)
+    }
+
+    /// The same for the SharePoint site IDs and the OneDrive folder IDs of a Microsoft grant.
+    static func changeSites(current: IntegrationGrant?, to ids: [String]) -> Change {
+        change(before: Set(current?.sharepointSites.map(\.id) ?? []), to: ids, hasGrant: current != nil)
+    }
+
+    static func changeFolders(current: IntegrationGrant?, to ids: [String]) -> Change {
+        change(before: Set(current?.oneDriveFolders.map(\.id) ?? []), to: ids, hasGrant: current != nil)
     }
 
     private static func change(before: Set<String>, to ids: [String], hasGrant: Bool) -> Change {

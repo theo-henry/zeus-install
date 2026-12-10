@@ -16,6 +16,11 @@ final class IntegrationCenter {
 
     private(set) var broker: IntegrationBroker?
     private let pages = NSHashTable<WKWebView>.weakObjects()
+    /// The pages whose newest status request said `microsoft: 1`: only they hear of Microsoft 365 (an older page would show it as Jira).
+    private let microsoftPages = NSHashTable<WKWebView>.weakObjects()
+    /// What the person typed in the field of the open sheet, read when the action button is pressed.
+    private var sheetText = ""
+    private var sheetField: NSTextField?
     /// The one native sheet of the integrations.
     private var sheet: NSAlert?
     /// `integrations policy --project` answers for the page, for 20 seconds.
@@ -32,6 +37,8 @@ final class IntegrationCenter {
             commandEnvironment: { ShellEnvironment.make() }, euProfileFile: { EUProfile.load().file },
             appVersion: Updater.currentVersion,
             testAtlassianURL: Self.testAtlassianURL,
+            testMicrosoftURL: Self.testMicrosoftURL, testMicrosoftClientID: Self.testMicrosoftClientID,
+            pdfTextCommand: Bundle.main.executablePath.map { ($0, [FileText.childArgument]) },
             testProviders: (DebugEnvironment.value("ZEUS_APP_TEST_PROVIDERS") ?? "").split(separator: ",").map(String.init),
             followBrowser: DebugEnvironment.value("ZEUS_APP_TEST_INTEGRATIONS_BROWSER") == "follow",
             isProtected: { PrivacyStore.isProtected(project: $0) },
@@ -49,6 +56,26 @@ final class IntegrationCenter {
         guard let text = DebugEnvironment.value("ZEUS_APP_TEST_ATLASSIAN_URL"), let url = URL(string: text),
               url.scheme == "https" || (url.scheme == "http" && url.host == "127.0.0.1") else { return nil }
         return url
+    }
+
+    /// Debug builds: the stand-in origin of Microsoft. `http` is allowed only for 127.0.0.1.
+    private static var testMicrosoftURL: URL? {
+        #if DEBUG
+        guard let text = DebugEnvironment.value("ZEUS_APP_TEST_MICROSOFT_URL"), let url = URL(string: text),
+              url.scheme == "https" || (url.scheme == "http" && url.host == "127.0.0.1") else { return nil }
+        return url
+        #else
+        return nil
+        #endif
+    }
+
+    /// An Entra client ID for a live check before the built-in one exists (debug builds only).
+    private static var testMicrosoftClientID: String? {
+        #if DEBUG
+        DebugEnvironment.value("ZEUS_APP_TEST_MICROSOFT_CLIENT_ID")
+        #else
+        nil
+        #endif
     }
 
     /// At quit: the channels close; only the registry and the Keychain items stay.
@@ -96,6 +123,7 @@ final class IntegrationCenter {
         if tab.mode == .standard { pages.add(webView) }
         Trace.log("integrations: message \(type)")
         if type == "integrations-status" {
+            if IntegrationJSON.int(message["microsoft"]) == 1 { microsoftPages.add(webView) } else { microsoftPages.remove(webView) }
             sendStatus(to: webView, requestId: requestId)
             return true
         }
@@ -151,7 +179,7 @@ final class IntegrationCenter {
             }
         case "integration-sign-out":
             withConnection(message, page: webView, requestId: requestID, broker: broker) { connection in
-                self.ask(.signOut(connection.displayName), tab: tab, page: webView, requestId: requestID) {
+                self.ask(.signOut(connection.displayName, provider: connection.provider), tab: tab, page: webView, requestId: requestID) {
                     self.change(webView, requestID, connection: connection.id) { try broker.signOut(connection.id) }
                 }
             }
@@ -193,7 +221,8 @@ final class IntegrationCenter {
     }
 
     private func broadcast(_ event: [String: Any]) {
-        for page in pages.allObjects { send(event, to: page) }
+        let microsoft = event["provider"] as? String == MicrosoftBinding.providerID
+        for page in pages.allObjects where !microsoft || microsoftPages.contains(page) { send(event, to: page) }
     }
 
     private func result(_ page: WKWebView, _ requestId: String, _ outcome: Result<(String?, String?), IntegrationError>) {
@@ -264,12 +293,17 @@ final class IntegrationCenter {
             result(page, requestId, .failure(IntegrationError("provider-unavailable")))
             return
         }
+        guard provider != MicrosoftBinding.providerID || microsoftPages.contains(page) else {
+            result(page, requestId, .failure(IntegrationError("provider-unavailable")))
+            return
+        }
         broker.work.async {
             let state = broker.registryState().0
             DispatchQueue.main.async {
                 guard state == .ok else { self.result(page, requestId, .failure(IntegrationError("registry-error"))); return }
-                self.ask(.connect, tab: tab, page: page, requestId: requestId) {
-                    let attempt = broker.signIn(provider: provider, reconnect: nil) { event in
+                self.ask(.connect(provider: provider), tab: tab, page: page, requestId: requestId) {
+                    let organization = provider == MicrosoftBinding.providerID ? self.sheetText : nil
+                    let attempt = broker.signIn(provider: provider, reconnect: nil, organization: organization) { event in
                         DispatchQueue.main.async {
                             Trace.log("integrations: sign-in \(event["phase"] as? String ?? "-") \((event["error"] as? [String: Any])?["code"] as? String ?? "")")
                             self.broadcast(event)
@@ -285,7 +319,7 @@ final class IntegrationCenter {
 
     private func reconnect(_ message: [String: Any], tab: ChatTab, page: WKWebView, requestId: String, broker: IntegrationBroker) {
         withConnection(message, page: page, requestId: requestId, broker: broker) { connection in
-            self.ask(.reconnect(account: connection.accountName, site: connection.siteURL), tab: tab, page: page, requestId: requestId) {
+            self.ask(.reconnect(account: connection.accountName, site: connection.siteURL, provider: connection.provider), tab: tab, page: page, requestId: requestId) {
                 let attempt = broker.signIn(provider: connection.provider, reconnect: connection) { event in
                     DispatchQueue.main.async {
                         Trace.log("integrations: reconnect \(event["phase"] as? String ?? "-") \((event["error"] as? [String: Any])?["code"] as? String ?? "")")
@@ -315,6 +349,33 @@ final class IntegrationCenter {
         guard tab.mode == .standard, let broker else { answer([], false, IntegrationError("not-in-standard-tab")); return }
         broker.work.async {
             let (state, registry) = broker.registryState()
+            if state == .ok, let connection = registry?.connection(id), connection.provider == MicrosoftBinding.providerID {
+                let outcome = Result { try broker.microsoftResources(connection) }
+                    .mapError { ($0 as? IntegrationError) ?? IntegrationError("provider-error") }
+                DispatchQueue.main.async {
+                    guard self.microsoftPages.contains(page) else { answer([], false, IntegrationError("provider-unavailable")); return }
+                    var event: [String: Any] = ["type": "integration-resources", "requestId": requestId, "connection": id,
+                                                "jiraProjects": [Any](), "truncated": false, "confluenceSpaces": [Any](),
+                                                "confluenceTruncated": false, "confluence": NSNull()]
+                    switch outcome {
+                    case let .success(found):
+                        event["sharepointSites"] = found.sites.map(\.summary)
+                        event["oneDriveFolders"] = found.folders.map(\.summary)
+                        event["sharepointTruncated"] = found.sitesTruncated
+                        event["oneDriveTruncated"] = found.foldersTruncated
+                        event["error"] = NSNull()
+                    case let .failure(error):
+                        event["sharepointSites"] = [Any]()
+                        event["oneDriveFolders"] = [Any]()
+                        event["sharepointTruncated"] = false
+                        event["oneDriveTruncated"] = false
+                        event["error"] = error.json
+                    }
+                    self.send(event, to: page)
+                    self.changed()
+                }
+                return
+            }
             var outcome: Result<([JiraProjectRef], Bool), IntegrationError>
             var spaces: [ConfluenceSpaceRef] = []
             var spacesTruncated = false
@@ -354,6 +415,10 @@ final class IntegrationCenter {
         guard let project = message["project"] as? String, ZeusPolicy.isProjectID(project),
               FileManager.default.fileExists(atPath: Paths.workspace + "/clients/\(project)/project.json") else {
             result(page, requestId, .failure(IntegrationError("unknown-project")))
+            return
+        }
+        if message["sharepointSites"] != nil || message["oneDriveFolders"] != nil {
+            grantMicrosoft(message, project: project, tab: tab, page: page, requestId: requestId, broker: broker)
             return
         }
         guard let list = message["jiraProjects"] as? [Any], list.count <= IntegrationGrants.maxJiraProjects,
@@ -425,6 +490,115 @@ final class IntegrationCenter {
         }
     }
 
+    /// The grant of a Microsoft connection: the whole lists of SharePoint site IDs and OneDrive folder IDs of one Zeus project.
+    private func grantMicrosoft(_ message: [String: Any], project: String, tab: ChatTab, page: WKWebView, requestId: String,
+                                broker: IntegrationBroker) {
+        func ids(_ field: String, limit: Int) -> [String]? {
+            guard let list = message[field] as? [String], list.count <= limit, Set(list).count == list.count,
+                  list.allSatisfy({ !$0.isEmpty && $0.count <= 420 && !IntegrationText.hasControl($0) }) else { return nil }
+            return list
+        }
+        guard let siteIDs = ids("sharepointSites", limit: IntegrationGrants.maxSharePointSites) else {
+            result(page, requestId, .failure(.invalidField("sharepointSites")))
+            return
+        }
+        guard let folderIDs = ids("oneDriveFolders", limit: IntegrationGrants.maxOneDriveFolders) else {
+            result(page, requestId, .failure(.invalidField("oneDriveFolders")))
+            return
+        }
+        guard microsoftPages.contains(page) else {
+            result(page, requestId, .failure(IntegrationError("provider-unavailable")))
+            return
+        }
+        withConnection(message, page: page, requestId: requestId, broker: broker) { connection in
+            guard connection.provider == MicrosoftBinding.providerID else {
+                self.result(page, requestId, .failure(.invalidField("sharepointSites")))
+                return
+            }
+            let current = connection.grants.first { $0.project == project }
+            let siteChange = IntegrationGrants.changeSites(current: current, to: siteIDs)
+            let folderChange = IntegrationGrants.changeFolders(current: current, to: folderIDs)
+            var added: [String] = []
+            if case let .increase(list) = siteChange { added += list }
+            if case let .increase(list) = folderChange { added += list }
+            if siteChange == .none, folderChange == .none {
+                self.result(page, requestId, .success((connection.id, nil)))
+            } else if added.isEmpty, current != nil {
+                // Only removes: applies at once, before the answer.
+                let keptSites = (current?.sharepointSites ?? []).filter { siteIDs.contains($0.id) }
+                let keptFolders = (current?.oneDriveFolders ?? []).filter { folderIDs.contains($0.id) }
+                self.change(page, requestId, connection: connection.id) {
+                    try broker.setMicrosoftGrant(connection: connection.id, project: project, instance: nil, sites: keptSites, folders: keptFolders)
+                }
+            } else {
+                broker.work.async {
+                    let prepared = self.prepareMicrosoftIncrease(broker: broker, connection: connection, project: project,
+                                                                 siteIDs: siteIDs, folderIDs: folderIDs)
+                    DispatchQueue.main.async {
+                        switch prepared {
+                        case let .failure(error): self.result(page, requestId, .failure(error))
+                        case let .success((sites, folders, answer)):
+                            let siteNames = sites.map { $0.name + (added.contains($0.id) ? " (new)" : "") }
+                            let folderNames = folders.map { $0.name + (added.contains($0.id) ? " (new)" : "") }
+                            let sheet = Sheet.grantMicrosoft(project: answer.projectName ?? project, account: connection.accountName,
+                                                             email: connection.accountEmail, organization: connection.siteName,
+                                                             sites: siteNames, folders: folderNames)
+                            self.ask(sheet, tab: tab, page: page, requestId: requestId) {
+                                self.change(page, requestId, connection: connection.id) {
+                                    try broker.setMicrosoftGrant(connection: connection.id, project: project, instance: answer.instance,
+                                                                 sites: sites, folders: folders)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Before a Microsoft increase: the sites and folders by ID from Microsoft, and the project policy with its instance.
+    private func prepareMicrosoftIncrease(broker: IntegrationBroker, connection: IntegrationConnection, project: String,
+                                          siteIDs: [String], folderIDs: [String])
+        -> Result<([MicrosoftResourceRef], [MicrosoftResourceRef], PolicyAnswer), IntegrationError> {
+        let answer: PolicyAnswer
+        do { answer = try broker.policy.project(project) } catch let error as IntegrationError {
+            return .failure(error)
+        } catch { return .failure(IntegrationError("policy-unavailable")) }
+        guard answer.eligible, answer.instance != nil else {
+            return .failure(IntegrationError("project-blocked", message: answer.message ?? "This project cannot use integrations.",
+                                             extra: ["reason": .string(answer.reason ?? "not-eligible")]))
+        }
+        if PrivacyStore.isProtected(project: project) {
+            return .failure(IntegrationError("project-blocked", message: "Integrations are off for projects with Client names protection.",
+                                             extra: ["reason": .string("client-names-protected")]))
+        }
+        let current = connection.grants.first { $0.project == project }
+        let keptSites = answer.instance == current?.instance ? current?.sharepointSites ?? [] : []
+        let keptFolders = answer.instance == current?.instance ? current?.oneDriveFolders ?? [] : []
+        var visible: (sites: [MicrosoftResourceRef], folders: [MicrosoftResourceRef]) = ([], [])
+        if !siteIDs.allSatisfy({ id in keptSites.contains { $0.id == id } }) || !folderIDs.allSatisfy({ id in keptFolders.contains { $0.id == id } }) {
+            do {
+                let found = try broker.microsoftResources(connection)
+                visible = (found.sites, found.folders)
+            } catch let error as IntegrationError { return .failure(error) } catch { return .failure(IntegrationError("provider-error")) }
+        }
+        var sites: [MicrosoftResourceRef] = []
+        for id in siteIDs {
+            guard let found = keptSites.first(where: { $0.id == id }) ?? visible.sites.first(where: { $0.id == id }) else {
+                return .failure(.invalidField("sharepointSites"))
+            }
+            sites.append(found)
+        }
+        var folders: [MicrosoftResourceRef] = []
+        for id in folderIDs {
+            guard let found = keptFolders.first(where: { $0.id == id }) ?? visible.folders.first(where: { $0.id == id }) else {
+                return .failure(.invalidField("oneDriveFolders"))
+            }
+            folders.append(found)
+        }
+        return .success((sites, folders, answer))
+    }
+
     /// Before an increase: the Jira projects and Confluence spaces by ID from the provider, and the project policy with its instance.
     /// `spaces` is nil when the message did not name spaces.
     private func prepareIncrease(broker: IntegrationBroker, connection: IntegrationConnection, project: String, ids: [String],
@@ -484,7 +658,7 @@ final class IntegrationCenter {
                 return
             }
             let names = connection.grants.map { Self.projectName($0.project) }
-            self.ask(.resume(connection.displayName, projects: names), tab: tab, page: page, requestId: requestId) {
+            self.ask(.resume(connection.displayName, provider: connection.provider, projects: names), tab: tab, page: page, requestId: requestId) {
                 self.change(page, requestId, connection: connection.id) { try broker.setPaused(connection.id, false) }
             }
         }
@@ -569,11 +743,12 @@ final class IntegrationCenter {
         }
         guard let broker else { return }
         let pid = tab.session.pid
+        let microsoftPage = microsoftPages.contains(page)
         tab.checkTasks { [weak self, weak page] check in
             guard let self else { return }
             let idle = check.tasks.isEmpty
             broker.work.async {
-                var event = self.status(broker: broker, session: pid, idle: idle)
+                var event = self.status(broker: broker, session: pid, idle: idle, microsoft: microsoftPage)
                 if let requestId { event["requestId"] = requestId }
                 DispatchQueue.main.async {
                     guard let page else { return }
@@ -585,7 +760,7 @@ final class IntegrationCenter {
     }
 
     /// The status event of a Standard tab (work queue).
-    private func status(broker: IntegrationBroker, session pid: pid_t, idle: Bool) -> [String: Any] {
+    private func status(broker: IntegrationBroker, session pid: pid_t, idle: Bool, microsoft: Bool) -> [String: Any] {
         let (tabState, detail) = broker.tabState(session: pid)
         let canReopen = idle && (tabState == "new-tab-needed" || tabState == "missing-file")
         let zeus: [String: Any]
@@ -603,19 +778,26 @@ final class IntegrationCenter {
         case .newer: registryMessage = "Integration settings were written by a newer Zeus app. Update the Zeus app."
         case .unreadable: registryMessage = "Zeus could not read the integration settings on this Mac."
         }
-        let providers = IntegrationProviders.available(testProviders: broker.config.testProviders).map {
+        let providers = IntegrationProviders.available(testProviders: broker.config.testProviders)
+            .filter { microsoft || $0.id != MicrosoftBinding.providerID }.map {
             ["id": $0.id, "name": $0.name, "products": $0.products, "available": true] as [String: Any]
         }
         let reconnecting = broker.signIns.connecting
-        let rows: [[String: Any]] = (body?.connections ?? []).map { connection in
+        let rows: [[String: Any]] = (body?.connections ?? []).filter { microsoft || $0.provider != MicrosoftBinding.providerID }.map { connection in
             let live = broker.connections.state(connection, connecting: reconnecting.contains(connection.id))
             let message: Any = ["idle", "ready", "paused", "connecting"].contains(live.state)
-                ? NSNull() : (live.state == "rate-limited" ? IntegrationError.rateLimited(live.retryAfter ?? 0).message
-                    : IntegrationError.message(for: live.state))
+                ? NSNull() : (live.state == "rate-limited"
+                    ? IntegrationError.rateLimited(live.retryAfter ?? 0, provider: connection.provider).message
+                    : IntegrationError.message(for: live.state, provider: connection.provider))
             let grants: [[String: Any]] = connection.grants.map { grant in
-                ["project": grant.project, "projectName": Self.projectName(grant.project), "jiraProjects": grant.jiraProjects.map(\.json),
-                 "confluenceSpaces": grant.confluenceSpaces.map(\.json),
-                 "blocked": blocked(grant, broker: broker) as Any? ?? NSNull()]
+                var row: [String: Any] = ["project": grant.project, "projectName": Self.projectName(grant.project),
+                                          "jiraProjects": grant.jiraProjects.map(\.json), "confluenceSpaces": grant.confluenceSpaces.map(\.json),
+                                          "blocked": blocked(grant, broker: broker) as Any? ?? NSNull()]
+                if connection.provider == MicrosoftBinding.providerID {
+                    row["sharepointSites"] = grant.sharepointSites.map(\.summary)
+                    row["oneDriveFolders"] = grant.oneDriveFolders.map(\.summary)
+                }
+                return row
             }
             return ["id": connection.id, "provider": connection.provider, "displayName": connection.displayName,
                     "account": ["name": connection.accountName, "email": connection.accountEmail as Any? ?? NSNull()],
@@ -623,12 +805,14 @@ final class IntegrationCenter {
                     "modes": ["standard"], "state": live.state, "message": message, "retryAfter": live.retryAfter as Any? ?? NSNull(),
                     "checkedAt": live.checkedAt as Any? ?? NSNull(), "grants": grants]
         }
-        let attempts: [[String: Any]] = broker.signIns.all.map {
+        let attempts: [[String: Any]] = broker.signIns.all.filter { microsoft || $0.provider != MicrosoftBinding.providerID }.map {
             ["attempt": $0.id, "provider": $0.provider, "connection": $0.connection as Any? ?? NSNull(), "phase": $0.phase]
         }
         return ["type": "integrations-status", "thisTab": ["state": tabState, "detail": detail as Any? ?? NSNull(), "canReopen": canReopen],
                 "zeus": zeus, "registry": ["state": state.rawValue, "message": registryMessage], "providers": providers,
-                "connections": rows, "attempts": attempts]
+                "connections": rows, "attempts": attempts,
+                // The page reads `capabilities["sharepoint.read"]` to show the SharePoint lists; an older page never sees it.
+                "capabilities": broker.capabilities.filter { microsoft || $0.key != "sharepoint.read" }]
     }
 
     /// "Blocked by project" of a grant: the project policy, the app's Client names check, or a replaced project.
@@ -662,18 +846,19 @@ final class IntegrationCenter {
     // MARK: Sheets
 
     enum Sheet {
-        case connect
-        case reconnect(account: String, site: String)
+        case connect(provider: String)
+        case reconnect(account: String, site: String, provider: String)
         case grant(project: String, account: String, email: String?, site: String, projects: [String], spaces: [String])
-        case resume(String, projects: [String])
-        case signOut(String)
+        case grantMicrosoft(project: String, account: String, email: String?, organization: String, sites: [String], folders: [String])
+        case resume(String, provider: String, projects: [String])
+        case signOut(String, provider: String)
         case reset
 
         var name: String {
             switch self {
             case .connect: return "connect"
             case .reconnect: return "reconnect"
-            case .grant: return "grant"
+            case .grant, .grantMicrosoft: return "grant"
             case .resume: return "resume"
             case .signOut: return "sign-out"
             case .reset: return "reset"
@@ -684,10 +869,17 @@ final class IntegrationCenter {
         /// the page cannot change them.
         var words: (title: String, text: String, action: String) {
             switch self {
+            case .connect(MicrosoftBinding.providerID):
+                return ("Connect Microsoft 365?", "Zeus opens Microsoft in your browser. Sign in, then allow Zeus.\n\nZeus only reads SharePoint "
+                    + "and OneDrive files. No Zeus project can use the connection until you share sites or folders with that project.\n\n"
+                    + "To connect a client's organization, type its domain (client.com). Leave empty for your own organization.", "Open browser")
             case .connect:
                 return ("Connect Atlassian?", "Zeus opens Atlassian in your browser. Sign in, then allow Zeus.\n\nZeus only reads Jira. "
                     + "No Zeus project can use the connection until you share it with that project.", "Open browser")
-            case let .reconnect(account, site):
+            case let .reconnect(account, site, MicrosoftBinding.providerID):
+                return ("Sign in to Microsoft 365 again?", "Use the same account (\(account)) and organization (\(site)). Project access stays as it is.",
+                        "Open browser")
+            case let .reconnect(account, site, _):
                 return ("Sign in to Atlassian again?", "Use the same account (\(account)) and site (\(site)). Project access stays as it is.",
                         "Open browser")
             case let .grant(project, account, email, site, projects, spaces):
@@ -702,10 +894,23 @@ final class IntegrationCenter {
                 lines += "Confluence spaces: \(spaces.joined(separator: ", "))\nAccess: Read only in Zeus\n\n"
                 let readable = projects.isEmpty ? "Confluence pages" : "Jira issues and Confluence pages"
                 return ("Share \(product) with “\(project)”?", lines + "Chats in this project can read these \(readable) and send their text to Claude.", "Share")
-            case let .resume(name, projects):
+            case let .grantMicrosoft(project, account, email, organization, sites, folders):
+                let who = email.map { "\(account) (\($0))" } ?? account
+                var lines = "Account: \(who)\nOrganization: \(organization)\n"
+                if !sites.isEmpty { lines += "SharePoint sites: \(sites.joined(separator: ", "))\n" }
+                if !folders.isEmpty { lines += "OneDrive folders, with everything inside them: \(folders.joined(separator: ", "))\n" }
+                return ("Share SharePoint with “\(project)”?", lines + "Access: Read only in Zeus\n\n"
+                    + "Chats in this project can read the files in these places and send their text to Claude.", "Share")
+            case let .resume(name, MicrosoftBinding.providerID, projects):
+                let text = projects.isEmpty ? "No project can read SharePoint with it yet." : "Chats in \(projects.joined(separator: ", ")) can read SharePoint again."
+                return ("Resume \(name)?", text, "Resume")
+            case let .resume(name, _, projects):
                 let text = projects.isEmpty ? "No project can read Jira with it yet." : "Chats in \(projects.joined(separator: ", ")) can read Jira again."
                 return ("Resume \(name)?", text, "Resume")
-            case let .signOut(name):
+            case let .signOut(name, MicrosoftBinding.providerID):
+                return ("Sign out of \(name)?", "Zeus forgets this sign-in and its access for every project. Chats keep what they already read.\n\n"
+                    + "Microsoft keeps its record that you allowed Zeus. You can remove it at myaccount.microsoft.com.", "Sign out")
+            case let .signOut(name, _):
                 return ("Sign out of \(name)?", "Zeus forgets this sign-in and its access for every project. Chats keep what they already read.\n\n"
                     + "Atlassian keeps its record that you allowed Zeus. You can remove it in your Atlassian account settings.", "Sign out")
             case .reset:
@@ -727,6 +932,15 @@ final class IntegrationCenter {
         alert.informativeText = words.text
         let cancel = alert.addButton(withTitle: "Cancel")
         let action = alert.addButton(withTitle: words.action)
+        sheetText = ""
+        sheetField = nil
+        if case .connect(MicrosoftBinding.providerID) = kind {
+            // The organization to sign in to: the page sends only the provider, so the choice is made here, in the app's own sheet.
+            let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
+            field.placeholderString = "client.com (empty: your own organization)"
+            alert.accessoryView = field
+            sheetField = field
+        }
         sheet = alert
         #if DEBUG
         // The words of the sheet, so that a test reads what the person would read.
@@ -745,6 +959,8 @@ final class IntegrationCenter {
         Front.beginSheet(alert, for: window) { [weak self] response in
             guard let self else { return }
             self.sheet = nil
+            self.sheetText = self.sheetField?.stringValue ?? ""
+            self.sheetField = nil
             if response == .alertSecondButtonReturn {
                 Trace.log("integrations: sheet \(kind.name) action")
                 onAction()
@@ -776,6 +992,8 @@ final class IntegrationCenter {
             parent.endSheet(sheet.window, returnCode: NSApplication.ModalResponse(rawValue: 1000 + index))
         // Return on the open sheet: the button that has Return as its key equivalent takes it. A test app cannot take
         // the focus from the app in front, so the test presses that button as AppKit does for the key.
+        case "test-integration-sheet-text":
+            sheetField?.stringValue = argument
         case "test-integration-sheet-key":
             guard let sheet else {
                 Trace.log("integrations: test sheet none")

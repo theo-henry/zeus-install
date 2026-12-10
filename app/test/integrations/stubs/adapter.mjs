@@ -1,6 +1,7 @@
 // The stub MCP adapter of the integration tests: the same broker IPC as zeus-editor's dist/integrations-mcp.mjs
 // (docs/integrations.md, "MCP adapter"), with a small MCP stdio server. It reads only ZEUS_INTEGRATIONS_SOCKET and
 // ZEUS_INTEGRATIONS_TICKET. One more method for the tests, `zeus-test/raw`, sends params.message to the broker as it is.
+import fs from 'node:fs';
 import net from 'node:net';
 import readline from 'node:readline';
 
@@ -10,6 +11,10 @@ let broker = null;
 let capabilities = {};
 let helloError = ticket ? null : 'not-in-zeus-app';
 let nextId = 2;
+// A test sets an older adapter build in a file beside the broker socket (the first build with the Microsoft tools is 186).
+const adapterBuild = () => {
+  try { return Number(fs.readFileSync(`${socketPath.replace(/[^/]*$/, '')}adapter-build-test`, 'utf8').trim()) || 186; } catch { return 186; }
+};
 const pending = new Map();
 
 function brokerRequest(message) {
@@ -48,7 +53,7 @@ function connectOnce() {
         pending.delete(message.id);
       }
     });
-    socket.on('connect', () => socket.write(JSON.stringify({id: 1, op: 'hello', protocol: 1, role: 'adapter', ticket, client: {name: 'zeus-integrations-mcp', build: 1}}) + '\n'));
+    socket.on('connect', () => socket.write(JSON.stringify({id: 1, op: 'hello', protocol: 1, role: 'adapter', ticket, client: {name: 'zeus-integrations-mcp', build: adapterBuild()}}) + '\n'));
   });
 }
 
@@ -64,7 +69,8 @@ const ready = (async () => {
 })();
 
 const lead = {list_connections: 'Zeus could not list the connections', jira_get_issue: 'Zeus could not read the Jira issue', jira_search: 'Zeus could not search Jira',
-  confluence_get_page: 'Zeus could not read the Confluence page', confluence_search: 'Zeus could not search Confluence'};
+  confluence_get_page: 'Zeus could not read the Confluence page', confluence_search: 'Zeus could not search Confluence',
+  sharepoint_search: 'Zeus could not search SharePoint', sharepoint_get_file: 'Zeus could not read the SharePoint file'};
 const tools = () => {
   const list = [{name: 'list_connections', inputSchema: {type: 'object', additionalProperties: false, properties: {}}}];
   if (!helloError && (capabilities['jira.read'] || 0) >= 1) {
@@ -72,6 +78,9 @@ const tools = () => {
   }
   if (!helloError && (capabilities['confluence.read'] || 0) >= 1) {
     list.push({name: 'confluence_get_page', inputSchema: {type: 'object'}}, {name: 'confluence_search', inputSchema: {type: 'object'}});
+  }
+  if (!helloError && (capabilities['sharepoint.read'] || 0) >= 1) {
+    list.push({name: 'sharepoint_search', inputSchema: {type: 'object'}}, {name: 'sharepoint_get_file', inputSchema: {type: 'object'}});
   }
   return list;
 };

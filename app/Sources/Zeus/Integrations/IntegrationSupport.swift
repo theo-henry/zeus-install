@@ -20,6 +20,12 @@ struct IntegrationConfig {
     var appVersion: String
     /// Debug builds: the stand-in origin (`ZEUS_APP_TEST_ATLASSIAN_URL`).
     var testAtlassianURL: URL?
+    /// Debug builds: the stand-in origin of Microsoft sign-in, Graph and downloads (`ZEUS_APP_TEST_MICROSOFT_URL`).
+    var testMicrosoftURL: URL? = nil
+    /// Debug builds: the Entra client ID of a test (`ZEUS_APP_TEST_MICROSOFT_CLIENT_ID`), for a live check before Apolix IT's ID is built in.
+    var testMicrosoftClientID: String? = nil
+    /// The program that turns a PDF into text: the app's own executable and its child-mode argument. nil: files cannot be read.
+    var pdfTextCommand: (path: String, arguments: [String])? = nil
     /// Debug builds: the providers that the test turns on (`ZEUS_APP_TEST_PROVIDERS`).
     var testProviders: [String]
     /// Debug builds: the app follows the authorization URL itself (`ZEUS_APP_TEST_INTEGRATIONS_BROWSER=follow`).
@@ -65,6 +71,8 @@ enum IntegrationTrace {
 /// the three parts are released and the binding is checked live against the real endpoint.
 enum IntegrationProviders {
     static let released: [String] = ["atlassian"]
+    /// Microsoft 365 joins `released` when its live check passed on a real tenant (docs/integrations.md, "Provider release gate").
+    static let microsoftReleased = false
 
     struct Provider {
         let id: String
@@ -74,7 +82,15 @@ enum IntegrationProviders {
         let capabilities: [String: Int]
     }
 
-    static let all: [Provider] = [Provider(id: "atlassian", name: "Atlassian", products: ["Jira"], capabilities: ["jira.read": 1])]
+    static let all: [Provider] = [
+        Provider(id: "atlassian", name: "Atlassian", products: ["Jira"], capabilities: ["jira.read": 1]),
+        Provider(id: "microsoft", name: "Microsoft 365", products: ["SharePoint", "OneDrive"], capabilities: ["sharepoint.read": 1]),
+    ]
+
+    /// Microsoft 365 is offered when it is released and Apolix's Entra client is built in, or a debug build turns it on.
+    static func microsoftOffered(testProviders: [String]) -> Bool {
+        (microsoftReleased && !MicrosoftBinding.builtInClientID.isEmpty) || testProviders.contains("microsoft")
+    }
 
     /// Confluence reads of the Atlassian binding. Release builds offer them only when this is true
     /// (docs/integrations.md, "Provider release gate"). The test switch offers them beside Jira.
@@ -83,7 +99,7 @@ enum IntegrationProviders {
     static func confluenceOffered(testProviders: [String]) -> Bool { confluenceReleased || testProviders.contains("atlassian") }
 
     static func available(testProviders: [String]) -> [Provider] {
-        all.filter { released.contains($0.id) || testProviders.contains($0.id) }.map { provider in
+        all.filter { $0.id == "microsoft" ? microsoftOffered(testProviders: testProviders) : released.contains($0.id) || testProviders.contains($0.id) }.map { provider in
             guard provider.id == "atlassian", confluenceOffered(testProviders: testProviders) else { return provider }
             return Provider(id: provider.id, name: provider.name, products: provider.products + ["Confluence"],
                             capabilities: provider.capabilities.merging(["confluence.read": 1]) { max($0, $1) })
@@ -113,8 +129,17 @@ struct IntegrationError: Error, Equatable {
         IntegrationError("invalid-arguments", message: "\(field): \(problem).", extra: ["field": .string(field)])
     }
 
-    static func rateLimited(_ seconds: Int) -> IntegrationError {
-        IntegrationError("rate-limited", message: "Atlassian asks Zeus to wait \(seconds) seconds.", extra: ["retryAfter": .int(seconds)])
+    static func rateLimited(_ seconds: Int, provider: String = "atlassian") -> IntegrationError {
+        IntegrationError("rate-limited", message: "\(providerName(provider)) asks Zeus to wait \(seconds) seconds.", extra: ["retryAfter": .int(seconds)])
+    }
+
+    static func providerName(_ provider: String) -> String { provider == "microsoft" ? "Microsoft" : "Atlassian" }
+
+    /// The same error with the words of a provider (the codes that name the provider differ).
+    func forProvider(_ provider: String) -> IntegrationError {
+        guard provider == "microsoft" else { return self }
+        if code == "rate-limited", case let .int(seconds)? = extra["retryAfter"] { return .rateLimited(seconds, provider: provider) }
+        return IntegrationError(code, message: IntegrationError.message(for: code, provider: provider), extra: extra)
     }
 
     static func notFound(_ key: String) -> IntegrationError {
@@ -131,8 +156,30 @@ struct IntegrationError: Error, Equatable {
         return result
     }
 
+    static func message(for code: String, provider: String) -> String {
+        guard provider == "microsoft" else { return message(for: code) }
+        switch code {
+        case "approval-needed": return "The Microsoft 365 administrator of this organization has not allowed Zeus."
+        case "provider-changed": return "Microsoft changed its service. Update the Zeus app."
+        case "out-of-grant": return "This SharePoint site or OneDrive folder is not shared with this Zeus project."
+        case "offline": return "Zeus cannot reach Microsoft. Check the network."
+        case "timeout": return "Microsoft did not answer in time."
+        case "provider-error": return "Microsoft gave an error."
+        case "provider-boundary-violation": return "Zeus stopped a Microsoft result that was outside the shared sites and folders."
+        case "policy-changed": return "Access changed while Zeus read SharePoint. Zeus returned nothing."
+        case "project-replaced": return "This project was renamed or made again. Share SharePoint with it again."
+        default: return message(for: code)
+        }
+    }
+
     static func message(for code: String) -> String {
         switch code {
+        case "file-not-found": return "SharePoint found no such file that this account can see."
+        case "unsupported-file": return "Zeus reads only Word, PowerPoint, Excel, PDF and text files."
+        case "file-too-large": return "This file is too large for Zeus to read (the limit is 25 MB)."
+        case "file-unreadable": return "Zeus could not read the text of this file."
+        case "invalid-organization": return "Enter the organization as a domain such as client.com, or leave it empty for your own."
+        case "no-organization": return "This account has no Microsoft 365 organization that Zeus can use."
         case "unsupported-protocol": return "The Zeus app and Zeus Editor do not match. Update both."
         case "bad-request": return "Zeus Editor sent a request that the Zeus app does not know."
         case "unauthorized": return "This process may not use Zeus integrations."

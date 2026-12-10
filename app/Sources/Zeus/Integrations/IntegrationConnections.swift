@@ -136,8 +136,11 @@ final class ConnectionRuntimes {
     let secrets: ConnectionSecretStore
     let resource: URL
     let pin: HostPin
+    let microsoft: MicrosoftEndpoints
 
-    init(http: IntegrationHTTPClient, secrets: ConnectionSecretStore, resource: URL, pin: HostPin) {
+    init(http: IntegrationHTTPClient, secrets: ConnectionSecretStore, resource: URL, pin: HostPin,
+         microsoft: MicrosoftEndpoints = .release(clientID: MicrosoftBinding.builtInClientID)) {
+        self.microsoft = microsoft
         self.http = http
         self.secrets = secrets
         self.resource = resource
@@ -292,6 +295,50 @@ final class ConnectionRuntimes {
         runtime.client.reset()
         lock.unlock()
         return (runtime.client, tokens.access)
+    }
+
+    /// The Microsoft form of `accessToken`: Entra has no discovery here and no resource parameter, and the organization is the
+    /// connection's `cloudID` (the `tid` of its sign-in).
+    func graphToken(_ connection: IntegrationConnection, forceRefresh: Bool = false) throws -> String {
+        let runtime = self.runtime(connection.id)
+        runtime.refreshLock.lock()
+        defer { runtime.refreshLock.unlock() }
+        lock.lock()
+        if !forceRefresh, let token = runtime.accessToken, runtime.expiresAt.timeIntervalSinceNow > 60 {
+            lock.unlock()
+            return token
+        }
+        lock.unlock()
+        guard let secret = try secrets.readSecret(connection.id), secret.matches(connection) else { throw IntegrationError("needs-sign-in") }
+        let tokens = try MicrosoftOAuth.refresh(microsoft, tenant: connection.cloudID, clientID: secret.clientID,
+                                                refreshToken: secret.refreshToken, http: http)
+        if let rotated = tokens.refresh, rotated != secret.refreshToken {
+            var updated = secret
+            updated.refreshToken = rotated
+            updated.savedAt = IntegrationTime.string()
+            secretLock.lock()
+            defer { secretLock.unlock() }
+            // A sign-out that ran during the refresh removed the item; the rotated token must not bring it back.
+            guard (try? secrets.readSecret(connection.id))?.refreshToken == secret.refreshToken else { throw IntegrationError("needs-sign-in") }
+            try secrets.writeSecret(updated, siteName: connection.siteName)
+        }
+        lock.lock()
+        runtime.accessToken = tokens.access
+        runtime.expiresAt = tokens.expiresAt
+        lock.unlock()
+        return tokens.access
+    }
+
+    /// Runs `body` with a Graph access token; HTTP 401 refreshes once, and a second 401 is `needs-sign-in`.
+    func withGraph<T>(_ connection: IntegrationConnection, graph: MicrosoftGraphClient, _ body: (String) throws -> T) throws -> T {
+        var refreshed = false
+        while true {
+            let token = try graphToken(connection, forceRefresh: refreshed)
+            do { return try body(token) } catch is MicrosoftGraphClient.Unauthorized {
+                if refreshed { throw IntegrationError("needs-sign-in") }
+                refreshed = true
+            }
+        }
     }
 
     /// Runs `body` with an access token. HTTP 401 refreshes once; a second 401 is `needs-sign-in`. Before the first call
