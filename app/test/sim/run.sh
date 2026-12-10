@@ -88,13 +88,6 @@ for w in list where (w[kCGWindowOwnerPID as String] as? Int) == pid && (w[kCGWin
     print(w[kCGWindowNumber as String] ?? 0, w[kCGWindowName as String] ?? "")
 }
 SWIFT
-# "locked" while the lock screen of this login session shows, else "open". CGSSessionScreenIsLocked is not in the
-# CoreGraphics headers: macOS puts it in the session dictionary only while the screen is locked.
-cat >"$WORK/screen.swift" <<'SWIFT'
-import CoreGraphics
-let session = CGSessionCopyCurrentDictionary() as? [String: Any] ?? [:]
-print((session["CGSSessionScreenIsLocked"] as? Bool) == true ? "locked" : "open")
-SWIFT
 # The quit Apple event that loginwindow sends to each app when macOS logs out.
 cat >"$WORK/logout.swift" <<'SWIFT'
 import Foundation
@@ -107,7 +100,6 @@ SWIFT
 swiftc -O -o "$BIN/act" "$WORK/act.swift" 2>/dev/null
 swiftc -O -o "$BIN/logout" "$WORK/logout.swift" 2>/dev/null
 swiftc -O -o "$BIN/windows" "$WORK/windows.swift" 2>/dev/null
-swiftc -O -o "$BIN/screen" "$WORK/screen.swift" 2>/dev/null
 
 echo "Building the development app"
 APP="$("$APP_DIR/dev-bundle.sh" 2>/dev/null | tail -1)"
@@ -311,6 +303,16 @@ if [ "$PART" != main ]; then
   printf '\033[31m%s checks failed.\033[0m\n' "$FAILURES"
   exit 1
 fi
+
+# For the full screen rounds of scenario 1: "locked" while the lock screen of this login session shows, else "open".
+# CGSSessionScreenIsLocked is not in the CoreGraphics headers: macOS puts it in the session dictionary only while the
+# screen is locked.
+cat >"$WORK/screen.swift" <<'SWIFT'
+import CoreGraphics
+let session = CGSessionCopyCurrentDictionary() as? [String: Any] ?? [:]
+print((session["CGSSessionScreenIsLocked"] as? Bool) == true ? "locked" : "open")
+SWIFT
+swiftc -O -o "$BIN/screen" "$WORK/screen.swift" 2>/dev/null
 
 echo
 echo "Scenario 1: a new Mac, full setup, chat, close"
