@@ -680,8 +680,9 @@ after a crash the next start locks it before anything else; a wrong key does not
 and with a Zeus Editor that still runs Standard commands in the Claude Code sandbox, Standard does not start on a Mac with a vault and the app tells the user to update Zeus Editor.
 
 Behind a locked screen (for example, a test run at night), macOS does not enter full screen, so the full screen checks of scenario 1 can not run there.
-Each full screen round that starts while the screen is locked shows its two checks as SKIP with the reason; the test ends with the number of checks that did not run, and they do not fail it.
-On an unlocked screen and in CI, the rounds run as before.
+In a local run, each full screen round that starts while the screen is locked shows its two checks as SKIP with the reason; the test ends with the number of checks that did not run, and they do not fail it.
+In CI (a GitHub Actions runner, also the self-hosted Mac that `CI_RUNS_ON` can pick), a locked screen fails these checks with a message to unlock the runner's login session, so a passing Tests check always includes them.
+On an unlocked screen, the rounds run as before.
 
 With a folder, it saves a screenshot of each state (only the test app's windows), a recording of the startup animation, and the traces. It needs Screen Recording
 permission for the terminal only for the screenshots.

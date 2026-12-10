@@ -690,13 +690,20 @@ act test-window-layout
 wait_for "window layout: " 10 || true
 normal_tab="$(grep "window layout: " "$TRACE" | tail -1 | sed -n 's/.*fullScreen=false firstTab=\([0-9]*\) toolbar=-.*/\1/p' || true)"
 check "before full screen, the tabs start after the window buttons (at $normal_tab)" '[ -n "$normal_tab" ] && [ "$normal_tab" -gt 60 ]'
-# Behind a locked screen (for example, a test run at night), macOS does not enter full screen: the window stays as it
-# is (fullScreen=false), so the checks would fail for the lock, not for Zeus. A round that starts behind the lock
-# does not run, and says why.
+# Behind a locked screen (for example, a local test run at night), macOS does not enter full screen: the window stays
+# as it is (fullScreen=false), so the checks would fail for the lock, not for Zeus. Locally, a round that starts behind
+# the lock does not run, and says why. A green Tests check must include all four checks, so on a GitHub Actions runner
+# (also the self-hosted Mac of CI_RUNS_ON) a locked screen fails them, with the fix.
 for round in 1 2; do
   if [ "$("$BIN/screen")" = locked ]; then
-    skip "full screen ($round): the tabs start at the left edge and the toolbar bar hides" "the screen is locked"
-    skip "after full screen ($round): the tabs start after the window buttons again" "the screen is locked"
+    for name in "full screen ($round): the tabs start at the left edge and the toolbar bar hides" \
+      "after full screen ($round): the tabs start after the window buttons again"; do
+      if [ "${GITHUB_ACTIONS:-}" = true ]; then
+        fail "$name (the screen of this CI runner is locked: CI needs these checks, so unlock its login session)"
+      else
+        skip "$name" "the screen is locked"
+      fi
+    done
     continue
   fi
   act test-full-screen
