@@ -303,27 +303,46 @@ final class IntegrationCenter {
 
     private func resources(_ message: [String: Any], tab: ChatTab, page: WKWebView, requestId: String) {
         let id = message["connection"] as? String ?? ""
-        func answer(_ projects: [JiraProjectRef], _ truncated: Bool, _ error: IntegrationError?) {
+        /// `confluence` says why the space list is empty when it is not the whole truth: `reconnect-needed`, or another error code.
+        func answer(_ projects: [JiraProjectRef], _ truncated: Bool, _ error: IntegrationError?,
+                    spaces: [ConfluenceSpaceRef] = [], spacesTruncated: Bool = false, confluence: String? = nil) {
             var errorJSON: Any = NSNull()
             if let error { errorJSON = error.json }
             send(["type": "integration-resources", "requestId": requestId, "connection": id, "jiraProjects": projects.map(\.json),
-                  "truncated": truncated, "error": errorJSON], to: page)
+                  "truncated": truncated, "confluenceSpaces": spaces.map(\.json), "confluenceTruncated": spacesTruncated,
+                  "confluence": confluence as Any? ?? NSNull(), "error": errorJSON], to: page)
         }
         guard tab.mode == .standard, let broker else { answer([], false, IntegrationError("not-in-standard-tab")); return }
         broker.work.async {
             let (state, registry) = broker.registryState()
             var outcome: Result<([JiraProjectRef], Bool), IntegrationError>
+            var spaces: [ConfluenceSpaceRef] = []
+            var spacesTruncated = false
+            var confluence: String?
             if state != .ok {
                 outcome = .failure(IntegrationError("registry-error"))
             } else if let connection = registry?.connection(id) {
                 outcome = Result { try broker.resources(connection) }.map { ($0.projects, $0.truncated) }
                     .mapError { ($0 as? IntegrationError) ?? IntegrationError("provider-error") }
+                if broker.capabilities["confluence.read"] ?? 0 >= 1 {
+                    // The space list never fails the Jira list: a connection without the Confluence scopes shows that it needs one Reconnect.
+                    if !AtlassianBinding.hasConfluenceScopes(connection.grantedScopes) {
+                        confluence = "reconnect-needed"
+                    } else {
+                        do {
+                            let listed = try broker.confluenceSpaces(connection)
+                            spaces = listed.spaces
+                            spacesTruncated = listed.truncated
+                        } catch let error as IntegrationError { confluence = error.code } catch { confluence = "provider-error" }
+                    }
+                }
             } else {
                 outcome = .failure(IntegrationError("unknown-connection"))
             }
             DispatchQueue.main.async {
                 switch outcome {
-                case let .success((projects, truncated)): answer(projects, truncated, nil)
+                case let .success((projects, truncated)):
+                    answer(projects, truncated, nil, spaces: spaces, spacesTruncated: spacesTruncated, confluence: confluence)
                 case let .failure(error): answer([], false, error)
                 }
                 self.changed()
@@ -342,31 +361,61 @@ final class IntegrationCenter {
             result(page, requestId, .failure(.invalidField("jiraProjects")))
             return
         }
+        // `confluenceSpaces` is optional: a message without it changes only the Jira projects and keeps the spaces.
+        var spaceIDs: [String]?
+        if let raw = message["confluenceSpaces"] {
+            guard let spaces = raw as? [String], spaces.count <= IntegrationGrants.maxConfluenceSpaces, Set(spaces).count == spaces.count,
+                  spaces.allSatisfy({ !$0.isEmpty && $0.count <= 64 }) else {
+                result(page, requestId, .failure(.invalidField("confluenceSpaces")))
+                return
+            }
+            spaceIDs = spaces
+        }
+        let wantedSpaces = spaceIDs
         withConnection(message, page: page, requestId: requestId, broker: broker) { connection in
             let current = connection.grants.first { $0.project == project }
-            switch IntegrationGrants.change(current: current, to: ids) {
-            case .none:
+            let jiraChange = IntegrationGrants.change(current: current, to: ids)
+            let spaceChange = wantedSpaces.map { IntegrationGrants.changeSpaces(current: current, to: $0) } ?? .none
+            var jiraAdded: [String] = []
+            var spaceAdded: [String] = []
+            if case let .increase(added) = jiraChange { jiraAdded = added }
+            if case let .increase(added) = spaceChange { spaceAdded = added }
+            if !spaceAdded.isEmpty, !AtlassianBinding.hasConfluenceScopes(connection.grantedScopes) {
+                self.result(page, requestId, .failure(IntegrationError("reconnect-needed")))
+                return
+            }
+            if jiraChange == .none, spaceChange == .none {
                 self.result(page, requestId, .success((connection.id, nil)))
-            case .decrease:
+            } else if jiraAdded.isEmpty, spaceAdded.isEmpty, current != nil {
                 // Only removes: applies at once, before the answer.
-                let kept = (current?.jiraProjects ?? []).filter { ids.contains($0.id) }
+                let keptJira = (current?.jiraProjects ?? []).filter { ids.contains($0.id) }
+                let keptSpaces = wantedSpaces.map { wanted in (current?.confluenceSpaces ?? []).filter { wanted.contains($0.id) } }
                 self.change(page, requestId, connection: connection.id) {
-                    try broker.setGrant(connection: connection.id, project: project, instance: nil, jiraProjects: kept)
+                    try broker.setGrant(connection: connection.id, project: project, instance: nil, jiraProjects: keptJira,
+                                        confluenceSpaces: keptSpaces)
                 }
-            case let .increase(added):
+            } else {
                 broker.work.async {
-                    let prepared = self.prepareIncrease(broker: broker, connection: connection, project: project, ids: ids)
+                    let prepared = self.prepareIncrease(broker: broker, connection: connection, project: project, ids: ids,
+                                                        spaceIDs: wantedSpaces)
                     DispatchQueue.main.async {
                         switch prepared {
                         case let .failure(error): self.result(page, requestId, .failure(error))
-                        case let .success((projects, answer)):
-                            let names = projects.map { "\($0.key) - \($0.name)" + (added.contains($0.id) ? " (new)" : "") }
+                        case let .success((projects, spaces, answer)):
+                            // The sheet names every project and space of the grant, and marks the new ones.
+                            let names = projects.map { "\($0.key) - \($0.name)" + (jiraAdded.contains($0.id) ? " (new)" : "") }
+                            // As `setGrant` does, a replacement project instance keeps none of the old spaces.
+                            let keptSpaces = answer.instance == current?.instance ? current?.confluenceSpaces ?? [] : []
+                            let spaceNames = (spaces ?? keptSpaces).map {
+                                "\($0.key) - \($0.name)" + (spaceAdded.contains($0.id) ? " (new)" : "")
+                            }
                             let sheet = Sheet.grant(project: answer.projectName ?? project, account: connection.accountName,
-                                                    email: connection.accountEmail, site: connection.siteURL, projects: names)
+                                                    email: connection.accountEmail, site: connection.siteURL, projects: names,
+                                                    spaces: spaceNames)
                             self.ask(sheet, tab: tab, page: page, requestId: requestId) {
                                 self.change(page, requestId, connection: connection.id) {
                                     try broker.setGrant(connection: connection.id, project: project, instance: answer.instance,
-                                                        jiraProjects: projects)
+                                                        jiraProjects: projects, confluenceSpaces: spaces)
                                 }
                             }
                         }
@@ -376,9 +425,10 @@ final class IntegrationCenter {
         }
     }
 
-    /// Before an increase: the Jira projects by ID from the provider, and the project policy with its instance.
-    private func prepareIncrease(broker: IntegrationBroker, connection: IntegrationConnection, project: String,
-                                 ids: [String]) -> Result<([JiraProjectRef], PolicyAnswer), IntegrationError> {
+    /// Before an increase: the Jira projects and Confluence spaces by ID from the provider, and the project policy with its instance.
+    /// `spaces` is nil when the message did not name spaces.
+    private func prepareIncrease(broker: IntegrationBroker, connection: IntegrationConnection, project: String, ids: [String],
+                                 spaceIDs: [String]?) -> Result<([JiraProjectRef], [ConfluenceSpaceRef]?, PolicyAnswer), IntegrationError> {
         let answer: PolicyAnswer
         do { answer = try broker.policy.project(project) } catch let error as IntegrationError {
             return .failure(error)
@@ -405,7 +455,22 @@ final class IntegrationCenter {
             }
             projects.append(found)
         }
-        return .success((projects, answer))
+        guard let spaceIDs else { return .success((projects, nil, answer)) }
+        let currentSpaces = connection.grants.first { $0.project == project }?.confluenceSpaces ?? []
+        var visibleSpaces: [ConfluenceSpaceRef] = []
+        if !spaceIDs.allSatisfy({ id in currentSpaces.contains { $0.id == id } }) {
+            do { visibleSpaces = try broker.confluenceSpaces(connection).spaces } catch let error as IntegrationError {
+                return .failure(error)
+            } catch { return .failure(IntegrationError("provider-error")) }
+        }
+        var spaces: [ConfluenceSpaceRef] = []
+        for id in spaceIDs {
+            guard let found = visibleSpaces.first(where: { $0.id == id }) ?? currentSpaces.first(where: { $0.id == id }) else {
+                return .failure(.invalidField("confluenceSpaces"))
+            }
+            spaces.append(found)
+        }
+        return .success((projects, spaces, answer))
     }
 
     private func pause(_ message: [String: Any], tab: ChatTab, page: WKWebView, requestId: String, broker: IntegrationBroker) {
@@ -549,6 +614,7 @@ final class IntegrationCenter {
                     : IntegrationError.message(for: live.state))
             let grants: [[String: Any]] = connection.grants.map { grant in
                 ["project": grant.project, "projectName": Self.projectName(grant.project), "jiraProjects": grant.jiraProjects.map(\.json),
+                 "confluenceSpaces": grant.confluenceSpaces.map(\.json),
                  "blocked": blocked(grant, broker: broker) as Any? ?? NSNull()]
             }
             return ["id": connection.id, "provider": connection.provider, "displayName": connection.displayName,
@@ -598,7 +664,7 @@ final class IntegrationCenter {
     enum Sheet {
         case connect
         case reconnect(account: String, site: String)
-        case grant(project: String, account: String, email: String?, site: String, projects: [String])
+        case grant(project: String, account: String, email: String?, site: String, projects: [String], spaces: [String])
         case resume(String, projects: [String])
         case signOut(String)
         case reset
@@ -624,10 +690,18 @@ final class IntegrationCenter {
             case let .reconnect(account, site):
                 return ("Sign in to Atlassian again?", "Use the same account (\(account)) and site (\(site)). Project access stays as it is.",
                         "Open browser")
-            case let .grant(project, account, email, site, projects):
+            case let .grant(project, account, email, site, projects, spaces):
                 let who = email.map { "\(account) (\($0))" } ?? account
-                return ("Share Jira with “\(project)”?", "Account: \(who)\nSite: \(site)\nJira projects: \(projects.joined(separator: ", "))\n"
-                    + "Access: Read only in Zeus\n\nChats in this project can read these Jira issues and send their text to Claude.", "Share")
+                if spaces.isEmpty {
+                    return ("Share Jira with “\(project)”?", "Account: \(who)\nSite: \(site)\nJira projects: \(projects.joined(separator: ", "))\n"
+                        + "Access: Read only in Zeus\n\nChats in this project can read these Jira issues and send their text to Claude.", "Share")
+                }
+                let product = projects.isEmpty ? "Confluence" : "Jira and Confluence"
+                var lines = "Account: \(who)\nSite: \(site)\n"
+                if !projects.isEmpty { lines += "Jira projects: \(projects.joined(separator: ", "))\n" }
+                lines += "Confluence spaces: \(spaces.joined(separator: ", "))\nAccess: Read only in Zeus\n\n"
+                let readable = projects.isEmpty ? "Confluence pages" : "Jira issues and Confluence pages"
+                return ("Share \(product) with “\(project)”?", lines + "Chats in this project can read these \(readable) and send their text to Claude.", "Share")
             case let .resume(name, projects):
                 let text = projects.isEmpty ? "No project can read Jira with it yet." : "Chats in \(projects.joined(separator: ", ")) can read Jira again."
                 return ("Resume \(name)?", text, "Resume")
@@ -654,6 +728,17 @@ final class IntegrationCenter {
         let cancel = alert.addButton(withTitle: "Cancel")
         let action = alert.addButton(withTitle: words.action)
         sheet = alert
+        #if DEBUG
+        // The words of the sheet, so that a test reads what the person would read.
+        if let path = DebugEnvironment.value("ZEUS_APP_TEST_SHEET_TEXT"), let line = try? JSONSerialization.data(
+            withJSONObject: ["kind": kind.name, "title": words.title, "text": words.text]) {
+            if let handle = FileHandle(forWritingAtPath: path) ?? { FileManager.default.createFile(atPath: path, contents: nil); return FileHandle(forWritingAtPath: path) }() {
+                handle.seekToEndOfFile()
+                handle.write(line + Data("\n".utf8))
+                try? handle.close()
+            }
+        }
+        #endif
         tab.host?.select(tab)
         Front.show(window)
         Front.activate()

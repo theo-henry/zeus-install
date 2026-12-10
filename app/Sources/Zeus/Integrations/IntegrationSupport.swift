@@ -76,8 +76,18 @@ enum IntegrationProviders {
 
     static let all: [Provider] = [Provider(id: "atlassian", name: "Atlassian", products: ["Jira"], capabilities: ["jira.read": 1])]
 
+    /// Confluence reads of the Atlassian binding. Release builds offer them only when this is true
+    /// (docs/integrations.md, "Provider release gate"). The test switch offers them beside Jira.
+    static let confluenceReleased = true
+
+    static func confluenceOffered(testProviders: [String]) -> Bool { confluenceReleased || testProviders.contains("atlassian") }
+
     static func available(testProviders: [String]) -> [Provider] {
-        all.filter { released.contains($0.id) || testProviders.contains($0.id) }
+        all.filter { released.contains($0.id) || testProviders.contains($0.id) }.map { provider in
+            guard provider.id == "atlassian", confluenceOffered(testProviders: testProviders) else { return provider }
+            return Provider(id: provider.id, name: provider.name, products: provider.products + ["Confluence"],
+                            capabilities: provider.capabilities.merging(["confluence.read": 1]) { max($0, $1) })
+        }
     }
 
     static func capabilities(testProviders: [String]) -> [String: Int] {
@@ -139,7 +149,11 @@ struct IntegrationError: Error, Equatable {
         case "approval-needed": return "The Atlassian administrator has not allowed Zeus."
         case "provider-changed": return "Atlassian changed its service. Update the Zeus app."
         case "unknown-tool": return "Zeus has no such integration tool."
-        case "out-of-grant": return "This Jira project is not shared with this Zeus project."
+        case "reconnect-needed": return "Zeus needs one Reconnect in Settings > Integrations before it can read Confluence."
+        case "confluence-blocked": return "The Atlassian administrator has not allowed Zeus to read Confluence."
+        case "confluence-not-found": return "Confluence found no such page that this account can see."
+        case "confluence-changed": return "Atlassian changed its Confluence service. Update the Zeus app."
+        case "out-of-grant": return "This Jira project or Confluence space is not shared with this Zeus project."
         case "offline": return "Zeus cannot reach Atlassian. Check the network."
         case "timeout": return "Atlassian did not answer in time."
         case "provider-error": return "Atlassian gave an error."

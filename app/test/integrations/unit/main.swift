@@ -45,6 +45,10 @@ do {
     check("a write adds 1 to the revision and keeps it in the key item", written.revision == 1 && keys.registryKey?.revision == 1)
     let (state, read) = store.read()
     check("the registry reads back with a valid MAC", state == .ok && read == written)
+    var oversized = written
+    oversized.connections[0].grants[0].confluenceSpaces = Array(repeating: ConfluenceSpaceRef(id: "65538", key: "OPS", name: "Operations"), count: 51)
+    check("the approved 50-space limit rejects a write without changing the saved registry",
+          throwsCode("invalid-arguments") { _ = try store.write(oversized) } && store.read().1 == written && keys.registryKey?.revision == 1)
     let text = try String(contentsOfFile: path, encoding: .utf8)
     check("the registry holds no token", !text.contains("refresh") && !text.contains("token"))
     var info = stat()
@@ -133,6 +137,20 @@ do {
 // MARK: Grants
 
 print("grants")
+// The approved Confluence plan keeps existing Jira grants readable and adds at most 50 shared spaces.
+let space = ConfluenceSpaceRef(id: "65538", key: "OPS", name: "Operations")
+let both = IntegrationGrant(project: "acme", instance: "p-0000000000000001", jiraProjects: [alpha],
+                            confluenceSpaces: [space], grantedAt: "2026-12-05T09:05:00Z")
+check("a Confluence space survives a grant round trip", IntegrationGrant(json: both.json) == both)
+let legacyGrant: [String: Any] = ["project": "acme", "instance": "p-0000000000000001",
+    "jiraProjects": [["id": "10001", "key": "ALPHA", "name": "Alpha"]], "grantedAt": "2026-12-05T09:05:00Z"]
+check("the approved version-1 Jira grant remains intact with no Confluence spaces", IntegrationGrant(json: legacyGrant) == grantA)
+var oversizedGrant = both.json
+oversizedGrant["confluenceSpaces"] = Array(repeating: space.json, count: 51)
+check("a grant with more than 50 Confluence spaces is refused", IntegrationGrant(json: oversizedGrant) == nil)
+var malformedGrant = both.json
+malformedGrant["confluenceSpaces"] = ["not a space"]
+check("a malformed Confluence space is refused", IntegrationGrant(json: malformedGrant) == nil)
 check("a new Zeus project is an increase", IntegrationGrants.change(current: nil, to: ["10001"]) == .increase(added: ["10001"]))
 check("a new Jira project is an increase", IntegrationGrants.change(current: grantA, to: ["10001", "10002"]) == .increase(added: ["10002"]))
 check("a removal only is a decrease", IntegrationGrants.change(current: IntegrationGrant(project: "acme", instance: "p-1",
@@ -143,6 +161,24 @@ check("the same list is no change", IntegrationGrants.change(current: grantA, to
 let withGrant = connection(grants: [grantA])
 check("a grant applies only with the same instance", withGrant.grant(project: "acme", instance: "p-0000000000000001") != nil
     && withGrant.grant(project: "acme", instance: "p-ffffffffffffffff") == nil)
+
+// Registry edits need no provider or sign-in, so these run on a broker that is never started and has nothing to clean up.
+let grantBroker = IntegrationBroker(
+    config: IntegrationConfig(folder: work + "/grant-edits", workspace: work, commandEnvironment: { [:] }, euProfileFile: { nil },
+                              appVersion: "test", testAtlassianURL: nil, testProviders: ["atlassian"],
+                              followBrowser: true, isProtected: { _ in false }, openBrowser: { _ in }),
+    keychain: MemoryIntegrationKeys(), runner: runner)
+try FileManager.default.createDirectory(atPath: work + "/grant-edits", withIntermediateDirectories: true)
+let grantConnection = "c-0123456789abcdef"
+try grantBroker.modify { body in body.connections.append(connection(grantConnection, grants: [both])) }
+try grantBroker.setGrant(connection: grantConnection, project: "acme", instance: nil, jiraProjects: [])
+let keptSpaces = grantBroker.readRegistry().1?.connection(grantConnection)?.grants.first
+check("a Jira-only removal preserves Confluence access for the same project instance",
+      keptSpaces?.jiraProjects == [] && keptSpaces?.confluenceSpaces == [space])
+try grantBroker.setGrant(connection: grantConnection, project: "acme", instance: "p-replaced", jiraProjects: [bravo])
+let replaced = grantBroker.readRegistry().1?.connection(grantConnection)?.grants.first
+check("a replacement project does not inherit Confluence access",
+      replaced?.instance == "p-replaced" && replaced?.jiraProjects == [bravo] && replaced?.confluenceSpaces == [])
 
 // MARK: Caller authentication
 
@@ -340,7 +376,7 @@ if let path = broker.socketPath {
     let launcher = Client(path: path)!
     let hello = launcher.request(["id": 1, "op": "hello", "protocol": 1, "role": "launcher", "launch": "aaa", "client": ["name": "zeus", "build": 1]])
     check("the launcher hello gives the capabilities", hello?["ok"] as? Bool == true
-          && ((hello?["result"] as? [String: Any])?["capabilities"] as? [String: Int]) == ["jira.read": 1])
+          && ((hello?["result"] as? [String: Any])?["capabilities"] as? [String: Int]) == ["jira.read": 1, "confluence.read": 1])
     let ticketAnswer = launcher.request(["id": 2, "op": "adapter-ticket"])
     let ticket = (ticketAnswer?["result"] as? [String: Any])?["ticket"] as? String ?? ""
     check("the launcher gets a ticket", TicketBook.isWellFormed(ticket))
@@ -584,8 +620,17 @@ var tools: [[String: Any]] = [
     ["name": "executeRead", "inputSchema": schema(["cloudId", "name", "inputs"], required: ["name"])],
     ["name": "getJiraIssue", "inputSchema": schema(["cloudId", "issueIdOrKey", "fields"], required: ["cloudId", "issueIdOrKey"])],
     ["name": "searchJiraIssuesUsingJql", "inputSchema": schema(["cloudId", "jql", "fields", "maxResults"], required: ["cloudId", "jql"])],
+    ["name": "getConfluenceContent", "inputSchema": schema(["cloudId", "contentId", "contentUrl", "detail", "content_format"], required: ["cloudId"])],
+    ["name": "searchConfluence", "inputSchema": schema(["cloudId", "cql", "limit", "cursor"], required: ["cloudId", "cql"])],
 ]
-check("the five tools pass the shape check", AtlassianBinding.toolShapeIsValid(tools))
+check("the Jira and Confluence tools pass both shape checks", AtlassianBinding.toolShapeIsValid(tools) && AtlassianBinding.toolShapeIsValid(tools, confluence: true))
+var missingConfluence = tools
+missingConfluence.removeLast()
+check("a missing Confluence search tool fails the Confluence shape check only, so Jira keeps working",
+      !AtlassianBinding.toolShapeIsValid(missingConfluence, confluence: true) && AtlassianBinding.toolShapeIsValid(missingConfluence))
+check("a Jira connection without the Confluence scopes still has its Jira scopes",
+      AtlassianBinding.hasReadScopes(AtlassianBinding.jiraScopes) && !AtlassianBinding.hasConfluenceScopes(AtlassianBinding.jiraScopes)
+      && AtlassianBinding.hasConfluenceScopes(AtlassianBinding.readScopes))
 var missing = tools
 missing.remove(at: 3)
 var v1 = tools
@@ -597,6 +642,61 @@ extra[3] = ["name": "getJiraIssue", "inputSchema": schema(["cloudId", "issueIdOr
 check("an extra required argument fails the shape check", !AtlassianBinding.toolShapeIsValid(extra))
 
 // MARK: Arguments and JQL
+
+let confluenceQuery = try AtlassianBinding.confluenceSearchRequest([
+    "connection": "c-0123456789abcdef", "text": "invoice \"urgent\"", "updatedSince": "2026-11-01", "maxResults": 20
+])
+check("the approved Confluence search quotes every value after the space filter",
+      AtlassianBinding.confluenceCQL(confluenceQuery, spaces: [space]) ==
+      "space in (\"OPS\") AND type = \"page\" AND text ~ \"invoice \\\"urgent\\\"\" AND lastmodified >= \"2026-11-01\" ORDER BY lastmodified DESC")
+let opsSpace = ConfluenceSpaceRef(id: "65538", key: "OPS", name: "Operations")
+let teamSpace = ConfluenceSpaceRef(id: "65539", key: "TEAM", name: "Team")
+let spacesGrant = IntegrationGrant(project: "acme", instance: "p-0000000000000001", jiraProjects: [], confluenceSpaces: [opsSpace, teamSpace], grantedAt: "")
+let searchAll = try AtlassianBinding.confluenceSearchRequest(["connection": "c-0123456789abcdef", "text": "invoice"])
+let searchTeam = try AtlassianBinding.confluenceSearchRequest(["connection": "c-0123456789abcdef", "text": "invoice", "space": "team"])
+let searchOther = try AtlassianBinding.confluenceSearchRequest(["connection": "c-0123456789abcdef", "text": "invoice", "space": "HR"])
+check("a Confluence search without a space reads every granted space",
+      (try? AtlassianBinding.precheck(searchAll, grant: spacesGrant)) == [opsSpace, teamSpace])
+check("a Confluence search of one granted space reads only it, whatever the case of the key",
+      (try? AtlassianBinding.precheck(searchTeam, grant: spacesGrant)) == [teamSpace]
+      && AtlassianBinding.confluenceCQL(searchTeam, spaces: [teamSpace]).hasPrefix("space in (\"TEAM\") AND "))
+check("a Confluence search of a space outside the grant is out-of-grant", throwsCode("out-of-grant") {
+    _ = try AtlassianBinding.precheck(searchOther, grant: spacesGrant)
+})
+check("a Confluence search with no granted space is out-of-grant", throwsCode("out-of-grant") {
+    _ = try AtlassianBinding.precheck(searchAll, grant: grantA)
+})
+func pageID(_ page: String, grant: IntegrationGrant = spacesGrant) throws -> String {
+    try AtlassianBinding.pageID(AtlassianBinding.confluencePageRequest(["connection": "c-0123456789abcdef", "page": page]),
+                                grant: grant, siteURL: "https://alpha.standin.test")
+}
+let handbook = "https://alpha.standin.test/wiki/spaces/OPS/pages/123456/Handbook"
+check("a page ID is sent as it is", (try? pageID("123456")) == "123456")
+check("a page link of a granted space on the site gives its page ID", (try? pageID(handbook)) == "123456")
+check("a page link on another site is invalid-arguments", throwsCode("invalid-arguments") {
+    _ = try pageID("https://other.standin.test/wiki/spaces/OPS/pages/123456/Handbook")
+})
+check("a page link of an unshared space is out-of-grant", throwsCode("out-of-grant") {
+    _ = try pageID("https://alpha.standin.test/wiki/spaces/HR/pages/123456/Handbook")
+})
+check("a page link with an escaped title and granted space gives its page ID",
+      (try? pageID("https://alpha.standin.test/wiki/spaces/OPS/pages/123456/Q%26A+caf%C3%A9")) == "123456")
+check("a page link that climbs out of its space is invalid-arguments", throwsCode("invalid-arguments") {
+    _ = try pageID("https://alpha.standin.test/wiki/spaces/OPS/pages/123456/../../../HR/pages/9")
+} && throwsCode("invalid-arguments") {
+    _ = try pageID("https://alpha.standin.test/wiki/spaces/OPS/pages/123456/%2e%2e/%2e%2e/spaces/HR/pages/9")
+} && throwsCode("invalid-arguments") {
+    _ = try pageID("https://alpha.standin.test/wiki/spaces/OPS/../spaces/HR/pages/9")
+})
+check("a grant with no space reads no page, by ID or link", throwsCode("out-of-grant") { _ = try pageID("123456", grant: grantA) }
+      && throwsCode("out-of-grant") { _ = try pageID(handbook, grant: grantA) })
+check("a page that is not an ASCII ID or a link is invalid-arguments", throwsCode("invalid-arguments") { _ = try pageID("\u{0661}\u{0662}\u{0663}") })
+check("the model cannot pass CQL to Confluence search", throwsCode("invalid-arguments") {
+    _ = try AtlassianBinding.confluenceSearchRequest(["connection": "c-0123456789abcdef", "text": "invoice", "cql": "space = OPS"])
+})
+check("Confluence search rejects an invalid date", throwsCode("invalid-arguments") {
+    _ = try AtlassianBinding.confluenceSearchRequest(["connection": "c-0123456789abcdef", "text": "invoice", "updatedSince": "2026-02-30"])
+})
 
 print("arguments and JQL")
 check("an issue key goes to upper case", (try? AtlassianBinding.issueRequest(["connection": "c-0123456789abcdef", "issue": "alpha-12"]))?.key == "ALPHA-12")
@@ -709,6 +809,96 @@ check("statusCategory mapping", AtlassianBinding.statusCategory(["statusCategory
       && AtlassianBinding.statusCategory(["statusCategory": ["key": "indeterminate"]]) == "in-progress"
       && AtlassianBinding.statusCategory(["statusCategory": ["key": "other"]]) == "unknown")
 
+// MARK: Confluence results
+
+print("confluence results")
+let confluenceConnection = connection(grants: [spacesGrant])
+func page(id: String = "123456", space: [String: Any] = ["id": "65538", "key": "OPS"], url: String? = nil, body: String = "# Handbook\nThe invoice process.") -> [String: Any] {
+    var result: [String: Any] = ["id": id, "title": "Operations handbook", "space": space, "body": ["markdown": ["value": body]]]
+    if let url { result["url"] = url }
+    return result
+}
+let pageResult = try! AtlassianBinding.pageOutput(page(url: "https://alpha.standin.test/wiki/spaces/OPS/pages/123456/Handbook"),
+                                                  pageID: "123456", grant: spacesGrant, connection: confluenceConnection, retrievedAt: "2026-12-05T10:00:00Z")
+let shownPage = pageResult["page"] as! [String: Any]
+check("a granted page is shown with its body, space and a source link built from the registry",
+      shownPage["body"] as? String == "# Handbook\nThe invoice process." && (shownPage["space"] as? [String: Any])?["key"] as? String == "OPS"
+      && (pageResult["source"] as! [String: Any])["url"] as? String == "https://alpha.standin.test/wiki/spaces/OPS/pages/123456"
+      && (pageResult["untrusted"] as? String)?.hasPrefix("Text from Confluence") == true)
+check("a page of an unshared space is out-of-grant", throwsCode("out-of-grant") {
+    _ = try AtlassianBinding.pageOutput(page(space: ["id": "70000", "key": "HR"]), pageID: "123456", grant: spacesGrant,
+                                        connection: confluenceConnection, retrievedAt: "")
+})
+check("a page whose space id is granted but whose key is another is out-of-grant", throwsCode("out-of-grant") {
+    _ = try AtlassianBinding.pageOutput(page(space: ["id": "65538", "key": "HR"]), pageID: "123456", grant: spacesGrant,
+                                        connection: confluenceConnection, retrievedAt: "")
+})
+check("a page that names only an ungranted space id is out-of-grant", throwsCode("out-of-grant") {
+    _ = try AtlassianBinding.pageOutput(["id": "123456", "title": "Salaries", "spaceId": "70000", "body": "x"], pageID: "123456",
+                                        grant: spacesGrant, connection: confluenceConnection, retrievedAt: "")
+})
+check("a page whose space object has an ungranted id and no key is out-of-grant", throwsCode("out-of-grant") {
+    _ = try AtlassianBinding.pageOutput(page(space: ["id": "70000"]), pageID: "123456", grant: spacesGrant,
+                                        connection: confluenceConnection, retrievedAt: "")
+})
+check("a page whose link is on another site is out-of-grant", throwsCode("out-of-grant") {
+    _ = try AtlassianBinding.pageOutput(page(url: "https://other.standin.test/wiki/spaces/OPS/pages/123456"), pageID: "123456",
+                                        grant: spacesGrant, connection: confluenceConnection, retrievedAt: "")
+})
+check("another page than the one asked for is a provider-boundary-violation", throwsCode("provider-boundary-violation") {
+    _ = try AtlassianBinding.pageOutput(page(id: "999"), pageID: "123456", grant: spacesGrant,
+                                        connection: confluenceConnection, retrievedAt: "")
+})
+let bigPage = try! AtlassianBinding.pageOutput(page(body: String(repeating: "b", count: 50000)), pageID: "123456",
+                                               grant: spacesGrant, connection: confluenceConnection, retrievedAt: "")
+check("a long page body is cut at 20,000 characters and marked, the result at most 32,000",
+      ((bigPage["page"] as! [String: Any])["body"] as! String).count <= 20000 && (bigPage["page"] as! [String: Any])["bodyTruncated"] as? Bool == true
+      && IntegrationJSON.text(bigPage).count <= 32000)
+let hits: [String: Any] = ["results": [
+    ["id": "123456", "title": "Operations handbook", "excerpt": String(repeating: "e", count: 900), "space": ["id": "65538", "key": "OPS"]],
+    ["id": "222", "title": "Salaries", "space": ["id": "70000", "key": "HR"]],
+    ["id": "333", "title": "Elsewhere", "space": ["id": "65539", "key": "TEAM"], "url": "https://other.standin.test/wiki/spaces/TEAM/pages/333"],
+    ["id": "../x", "title": "Bad id", "space": ["id": "65538", "key": "OPS"]],
+    ["id": "444", "title": "Id only", "spaceId": "70000"],
+]]
+let hitRequest = try! AtlassianBinding.confluenceSearchRequest(["connection": "c-0123456789abcdef", "text": "invoice"])
+let hitResult = try! AtlassianBinding.searchPagesOutput(hits, request: hitRequest, spaces: [opsSpace, teamSpace], connection: confluenceConnection, retrievedAt: "")
+let shownHits = hitResult["pages"] as! [[String: Any]]
+check("a search drops the hits of unshared spaces, of another site, with a space id only and with a bad id, and counts them",
+      shownHits.map { $0["id"] as? String } == ["123456"] && hitResult["dropped"] as? Int == 4
+      && (shownHits[0]["excerpt"] as? String)?.count == 500 && shownHits[0]["url"] as? String == "https://alpha.standin.test/wiki/spaces/OPS/pages/123456")
+// Seen live: a CQL search hit has its page in `content` and no space object; the space is only in the links.
+func realHit(id: String, link: String, container: String) -> [String: Any] {
+    ["content": ["id": id, "type": "page", "status": "current", "title": "Handbook", "_links": ["webui": link]],
+     "title": "@@@hl@@@Handbook@@@endhl@@@", "excerpt": "The @@@hl@@@invoice@@@endhl@@@ process.", "url": link,
+     "resultGlobalContainer": ["title": "Operations", "displayUrl": container], "lastModified": "2026-12-01T10:00:00.000Z"]
+}
+let realHits: [String: Any] = ["results": [
+    realHit(id: "123456", link: "/spaces/OPS/pages/123456/Handbook", container: "/spaces/OPS"),
+    realHit(id: "222", link: "/spaces/HR/pages/222/Salaries", container: "/spaces/HR"),
+    realHit(id: "333", link: "https://other.standin.test/wiki/spaces/OPS/pages/333/X", container: "/spaces/OPS"),
+    ["content": ["id": "777", "type": "comment", "title": "Re: Handbook"], "title": "Re: Handbook", "url": "/spaces/OPS/pages/123456/Handbook",
+     "resultGlobalContainer": ["displayUrl": "/spaces/OPS"]],
+    ["content": ["id": "888", "type": "blogpost", "title": "News"], "title": "News", "url": "/spaces/OPS/blog/2026/12/01/888/News",
+     "resultGlobalContainer": ["displayUrl": "/spaces/OPS"]],
+    ["content": ["id": "att9", "type": "attachment"], "title": "file", "url": "/spaces/OPS/pages/1/f", "resultGlobalContainer": ["displayUrl": "/spaces/OPS"]],
+], "_links": ["next": "/wiki/rest/api/search?cursor=abc&limit=4"]]
+let realResult = try! AtlassianBinding.searchPagesOutput(realHits, request: hitRequest, spaces: [opsSpace, teamSpace], connection: confluenceConnection, retrievedAt: "")
+let realShown = realResult["pages"] as! [[String: Any]]
+check("a real-shaped search hit takes its page and space from content and the links, drops the others (also a comment or blog post with a digit ID), and strips match marks",
+      realShown.map { $0["id"] as? String } == ["123456"] && realResult["dropped"] as? Int == 5 && realResult["truncated"] as? Bool == true
+      && realShown[0]["title"] as? String == "Handbook" && realShown[0]["excerpt"] as? String == "The invoice process."
+      && realShown[0]["url"] as? String == "https://alpha.standin.test/wiki/spaces/OPS/pages/123456")
+check("the next cursor of a list is read from next, nextCursor or the cursor parameter of _links.next",
+      AtlassianBinding.nextCursor(["next": "c1"]).cursor == "c1" && AtlassianBinding.nextCursor(["nextCursor": "c2"]).cursor == "c2"
+      && AtlassianBinding.nextCursor(["_links": ["next": "/wiki/api/v2/spaces?limit=50&cursor=c3"]]).cursor == "c3"
+      && AtlassianBinding.nextCursor(["_links": ["next": "/wiki/api/v2/spaces"]]).cursor == nil
+      && AtlassianBinding.nextCursor(["_links": ["next": "/wiki/api/v2/spaces"]]).more
+      && !AtlassianBinding.nextCursor(["_links": ["base": "x"]]).more)
+check("a search answer without a results list is provider-error", throwsCode("provider-error") {
+    _ = try AtlassianBinding.searchPagesOutput(["pages": []], request: hitRequest, spaces: [opsSpace], connection: confluenceConnection, retrievedAt: "")
+})
+
 // MARK: Cancel during the registry change of a reconnect
 
 print("cancel during a reconnect")
@@ -762,7 +952,56 @@ let connectedID = connected["connection"] as? String ?? ""
 check("a connect against the stand-in is done (\(connected["phase"] ?? "no end"), \(connected["error"] ?? ""))",
       connected["phase"] as? String == "done")
 let before = signInKeys.inner.secrets[connectedID]
+func setStandinScenario(_ change: [String: Any]) {
+    var request = URLRequest(url: URL(string: standinURL + "/_standin/scenario")!)
+    request.httpMethod = "POST"
+    request.httpBody = try? JSONSerialization.data(withJSONObject: change)
+    let done = DispatchSemaphore(value: 0)
+    URLSession.shared.dataTask(with: request) { _, _, _ in done.signal() }.resume()
+    _ = done.wait(timeout: .now() + 10)
+}
 if let entry = signInBroker.readRegistry().1?.connection(connectedID) {
+    let listed = try? signInBroker.confluenceSpaces(entry)
+    setStandinScenario(["spacesPaged": true])
+    let pagedList = try? signInBroker.confluenceSpaces(entry)
+    setStandinScenario(["spacesPaged": false])
+    check("the space list reads every page of the provider", pagedList?.spaces.map(\.key) == ["OPS", "TEAM"] && pagedList?.truncated == false)
+    var oldConnection = entry
+    oldConnection.grantedScopes = AtlassianBinding.jiraScopes
+    check("a connection without the Confluence scopes needs a Reconnect for spaces", throwsCode("reconnect-needed") { _ = try signInBroker.confluenceSpaces(oldConnection) })
+    check("the same connection still lists its Jira projects", (try? signInBroker.resources(oldConnection)) != nil)
+    let afterRefusal = signInBroker.connections.state(oldConnection, connecting: false).state
+    check("a refused space list leaves the connection state that lets Jira tool calls through (\(afterRefusal))",
+          !["needs-sign-in", "provider-changed", "approval-needed"].contains(afterRefusal))
+    setStandinScenario(["next": ["status": 403]])
+    check("a 403 on the space list is confluence-blocked", throwsCode("confluence-blocked") { _ = try signInBroker.confluenceSpaces(entry) })
+    setStandinScenario(["next": ["status": 403]])
+    check("a 403 on a Confluence search is confluence-blocked", throwsCode("confluence-blocked") {
+        _ = try signInBroker.connections.withAccess(entry, confluence: true) { client, token in
+            try client.confluenceSearch(cloudID: entry.cloudID, cql: "space in (\"OPS\") AND type = \"page\" AND text ~ \"invoice\"", limit: 10, token: token)
+        }
+    })
+    let afterBlock = signInBroker.connections.state(entry, connecting: false).state
+    check("a blocked space list leaves the connection state that lets Jira tool calls through (\(afterBlock))",
+          !["needs-sign-in", "provider-changed", "approval-needed"].contains(afterBlock))
+    let pageAnswer = try? signInBroker.connections.withAccess(entry, confluence: true) { client, token in
+        try client.confluencePage(cloudID: entry.cloudID, pageID: "123456", token: token)
+    }
+    let searchAnswer = try? signInBroker.connections.withAccess(entry, confluence: true) { client, token in
+        try client.confluenceSearch(cloudID: entry.cloudID,
+                                    cql: "space in (\"OPS\") AND type = \"page\" AND text ~ \"invoice\" ORDER BY lastmodified DESC",
+                                    limit: 10, token: token)
+    }
+    if case let .value(value) = pageAnswer, let page = value as? [String: Any] {
+        check("the approved Confluence page read asks for full markdown", page["id"] as? String == "123456")
+    } else { check("the approved Confluence page read asks for full markdown", false) }
+    if case let .value(value) = searchAnswer, let result = value as? [String: Any], let pages = result["results"] as? [[String: Any]] {
+        check("the approved Confluence search reaches the stand-in", (pages.first?["content"] as? [String: Any])?["id"] as? String == "123456")
+    } else { check("the approved Confluence search reaches the stand-in", false) }
+    check("the approved space list uses the Atlassian stand-in", listed?.spaces == [
+        ConfluenceSpaceRef(id: "65538", key: "OPS", name: "Operations"),
+        ConfluenceSpaceRef(id: "65539", key: "TEAM", name: "Team")
+    ] && listed?.truncated == false)
     signInKeys.onWrite = { secret in
         guard secret.connection == connectedID, secret.refreshToken != before?.refreshToken else { return }
         for attempt in signInBroker.signIns.all { _ = signInBroker.cancelSignIn(attempt.id) }
@@ -791,6 +1030,7 @@ check("429 without Retry-After waits 60 seconds", ProviderHTTP.error(answer(429)
 check("500 is provider-error", ProviderHTTP.error(answer(500))?.code == "provider-error")
 check("200 is no error", ProviderHTTP.error(answer(200)) == nil)
 check("each code has its contract message", IntegrationError("channel-stale").message == "Integrations need a new chat tab."
+      && IntegrationError("reconnect-needed").message == "Zeus needs one Reconnect in Settings > Integrations before it can read Confluence."
       && IntegrationError("policy-changed").message == "Access changed while Zeus read Jira. Zeus returned nothing."
       && IntegrationError.invalid("issue", "has the wrong form").message == "issue: has the wrong form."
       && IntegrationError.notFound("ALPHA-5").message == "Jira found no issue ALPHA-5 that this account can see.")
@@ -801,9 +1041,9 @@ check("an event-stream answer with one message is read", event?["result"] != nil
 // MARK: Release gate
 
 print("release gate")
-check("release builds offer Atlassian without the test switch", IntegrationProviders.released == ["atlassian"]
-      && IntegrationProviders.capabilities(testProviders: []) == ["jira.read": 1])
-check("the test switch turns on Atlassian", IntegrationProviders.capabilities(testProviders: ["atlassian"]) == ["jira.read": 1])
+check("release builds offer Atlassian Jira and Confluence without the test switch", IntegrationProviders.released == ["atlassian"]
+      && IntegrationProviders.confluenceReleased && IntegrationProviders.capabilities(testProviders: []) == ["jira.read": 1, "confluence.read": 1])
+check("the test switch turns on Jira and Confluence", IntegrationProviders.capabilities(testProviders: ["atlassian"]) == ["jira.read": 1, "confluence.read": 1])
 
 print(failures == 0 ? "unit: all checks passed" : "unit: \(failures) checks failed")
 exit(failures == 0 ? 0 : 1)

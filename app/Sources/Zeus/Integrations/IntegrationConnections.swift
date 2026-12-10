@@ -120,6 +120,7 @@ final class ConnectionRuntimes {
         var checkedAt: String?
         /// The tool-shape check passed for the current access token.
         var shapeChecked = false
+        var confluenceChecked = false
         /// Refreshes of this connection run one at a time.
         let refreshLock = NSLock()
 
@@ -247,6 +248,7 @@ final class ConnectionRuntimes {
         runtime.accessToken = tokens.access
         runtime.expiresAt = tokens.expiresAt
         runtime.shapeChecked = true
+        runtime.confluenceChecked = false
         runtime.client.reset()
         lock.unlock()
     }
@@ -286,6 +288,7 @@ final class ConnectionRuntimes {
         runtime.accessToken = tokens.access
         runtime.expiresAt = tokens.expiresAt
         runtime.shapeChecked = false
+        runtime.confluenceChecked = false
         runtime.client.reset()
         lock.unlock()
         return (runtime.client, tokens.access)
@@ -293,7 +296,7 @@ final class ConnectionRuntimes {
 
     /// Runs `body` with an access token. HTTP 401 refreshes once; a second 401 is `needs-sign-in`. Before the first call
     /// with a token, the tool-shape check runs; a failed check is `provider-changed` and calls nothing.
-    func withAccess<T>(_ connection: IntegrationConnection, _ body: (AtlassianMCPClient, String) throws -> T) throws -> T {
+    func withAccess<T>(_ connection: IntegrationConnection, confluence: Bool = false, _ body: (AtlassianMCPClient, String) throws -> T) throws -> T {
         var refreshed = false
         while true {
             let (client, token) = try accessToken(connection, forceRefresh: refreshed)
@@ -309,6 +312,28 @@ final class ConnectionRuntimes {
                     lock.lock()
                     runtime.shapeChecked = true
                     lock.unlock()
+                }
+                if confluence {
+                    // A connection made before Confluence was offered lacks its scopes: it needs one Reconnect, and Jira is not affected.
+                    guard AtlassianBinding.hasConfluenceScopes(connection.grantedScopes) else { throw IntegrationError("reconnect-needed") }
+                    lock.lock()
+                    let confluenceChecked = runtime.confluenceChecked
+                    lock.unlock()
+                    if !confluenceChecked {
+                        guard AtlassianBinding.toolShapeIsValid(try client.listTools(token: token), confluence: true) else {
+                            throw IntegrationError("confluence-changed")
+                        }
+                        lock.lock()
+                        runtime.confluenceChecked = true
+                        lock.unlock()
+                    }
+                }
+                if confluence {
+                    // A 403 on a Confluence call means the administrator blocks Confluence only. `approval-needed` would be recorded as
+                    // the state of the connection, and the broker refuses every Jira call in that state.
+                    do { return try body(client, token) } catch let error as IntegrationError where error.code == "approval-needed" {
+                        throw IntegrationError("confluence-blocked")
+                    }
                 }
                 return try body(client, token)
             } catch is AtlassianMCPClient.Unauthorized {

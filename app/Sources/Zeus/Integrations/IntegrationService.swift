@@ -314,27 +314,74 @@ extension IntegrationBroker {
         }
     }
 
+    /// Lists the spaces visible to this connection using the deferred Confluence read tool.
+    func confluenceSpaces(_ connection: IntegrationConnection) throws -> (spaces: [ConfluenceSpaceRef], truncated: Bool) {
+        if let left = connections.rateLimitLeft(connection.id) { throw IntegrationError.rateLimited(left) }
+        do {
+            let result: ([ConfluenceSpaceRef], Bool) = try connections.withAccess(connection, confluence: true) { client, token in
+                var spaces: [ConfluenceSpaceRef] = []
+                var cursor: String?
+                // At most 500 spaces, 50 for each call, as for Jira projects.
+                while true {
+                    var inputs: [String: Any] = ["limit": 50]
+                    if let cursor { inputs["cursor"] = cursor }
+                    let answer = try client.call(.listSpaces, ["cloudId": connection.cloudID, "inputs": inputs], token: token)
+                    guard case let .value(value) = answer else { throw IntegrationError("provider-error") }
+                    let object = value as? [String: Any] ?? [:]
+                    guard let list = (value as? [Any]) ?? (object["results"] as? [Any]) ?? (object["spaces"] as? [Any]) else {
+                        IntegrationTrace.log("space list answer: \(IntegrationTrace.shape(answer))")
+                        throw IntegrationError("provider-error")
+                    }
+                    let page = list.compactMap { item -> ConfluenceSpaceRef? in
+                        guard let entry = item as? [String: Any], let id = entry["id"] as? String,
+                              let key = entry["key"] as? String, !id.isEmpty, !key.isEmpty else { return nil }
+                        return ConfluenceSpaceRef(id: id, key: IntegrationText.clean(key),
+                                                  name: IntegrationText.clean(entry["name"] as? String ?? key))
+                    }
+                    guard list.isEmpty || !page.isEmpty else { throw IntegrationError("provider-error") }
+                    spaces += page
+                    let (next, more) = AtlassianBinding.nextCursor(object)
+                    guard let next, next != cursor, !list.isEmpty else {
+                        // Without a cursor a full page cannot be told from the last one: say more may exist.
+                        return (spaces, more || list.count >= 50)
+                    }
+                    if spaces.count >= 500 { return (Array(spaces.prefix(500)), true) }
+                    cursor = next
+                }
+            }
+            connections.setState(connection.id, "ready", checked: true)
+            return result
+        } catch let error as IntegrationError {
+            connections.record(connection.id, error: error)
+            throw error
+        }
+    }
+
     // MARK: Grants, pause, rename, sign-out, reset
 
     /// Sets the whole list of Jira projects of one Zeus project for one connection. `instance` is the project instance
     /// from the policy query (needed for an increase).
-    func setGrant(connection id: String, project: String, instance: String?, jiraProjects: [JiraProjectRef]) throws {
+    func setGrant(connection id: String, project: String, instance: String?, jiraProjects: [JiraProjectRef],
+                  confluenceSpaces newSpaces: [ConfluenceSpaceRef]? = nil) throws {
         try modify { body in
             guard let index = body.connections.firstIndex(where: { $0.id == id }) else { throw IntegrationError("unknown-connection") }
             var connection = body.connections[index]
             let current = connection.grants.first { $0.project == project }
-            if jiraProjects.isEmpty {
+            let sameInstance = current != nil && (instance == nil || instance == current?.instance)
+            // Omitted spaces keep what the same project instance had; a replacement project never inherits them.
+            let spaces = newSpaces ?? (sameInstance ? current?.confluenceSpaces ?? [] : [])
+            if jiraProjects.isEmpty && spaces.isEmpty {
                 connection.grants.removeAll { $0.project == project }
-            } else if let current, instance == nil || instance == current.instance {
+            } else if let current, sameInstance {
                 connection.grants = connection.grants.map {
                     $0.project == project ? IntegrationGrant(project: project, instance: current.instance, jiraProjects: jiraProjects,
-                                                             grantedAt: IntegrationTime.string()) : $0
+                                                             confluenceSpaces: spaces, grantedAt: IntegrationTime.string()) : $0
                 }
             } else {
                 guard let instance else { throw IntegrationError("policy-unavailable") }
                 connection.grants.removeAll { $0.project == project }
                 connection.grants.append(IntegrationGrant(project: project, instance: instance, jiraProjects: jiraProjects,
-                                                          grantedAt: IntegrationTime.string()))
+                                                          confluenceSpaces: spaces, grantedAt: IntegrationTime.string()))
             }
             connection.revision += 1
             body.connections[index] = connection
