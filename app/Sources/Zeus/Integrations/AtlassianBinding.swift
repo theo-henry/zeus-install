@@ -668,6 +668,8 @@ enum AtlassianBinding {
         var list: [[String: Any]] = []
         for hit in hits.compactMap({ $0 as? [String: Any] }) {
             let content = hit["content"] as? [String: Any] ?? [:]
+            // A comment, blog post or attachment has an ID too, but its link does not open it as a page and it cannot be read as one.
+            if let type = content["type"] as? String, type != "page" { dropped += 1; continue }
             let rawID = hit["id"] ?? content["id"]
             guard let space = grantedSpace(of: hit, in: spaces, siteURL: connection.siteURL),
                   let id = rawID as? String ?? (rawID as? Int).map(String.init), !id.isEmpty, id.allSatisfy({ $0.isASCII && $0.isNumber })

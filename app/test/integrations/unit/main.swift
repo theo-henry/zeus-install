@@ -877,12 +877,16 @@ let realHits: [String: Any] = ["results": [
     realHit(id: "123456", link: "/spaces/OPS/pages/123456/Handbook", container: "/spaces/OPS"),
     realHit(id: "222", link: "/spaces/HR/pages/222/Salaries", container: "/spaces/HR"),
     realHit(id: "333", link: "https://other.standin.test/wiki/spaces/OPS/pages/333/X", container: "/spaces/OPS"),
+    ["content": ["id": "777", "type": "comment", "title": "Re: Handbook"], "title": "Re: Handbook", "url": "/spaces/OPS/pages/123456/Handbook",
+     "resultGlobalContainer": ["displayUrl": "/spaces/OPS"]],
+    ["content": ["id": "888", "type": "blogpost", "title": "News"], "title": "News", "url": "/spaces/OPS/blog/2026/12/01/888/News",
+     "resultGlobalContainer": ["displayUrl": "/spaces/OPS"]],
     ["content": ["id": "att9", "type": "attachment"], "title": "file", "url": "/spaces/OPS/pages/1/f", "resultGlobalContainer": ["displayUrl": "/spaces/OPS"]],
 ], "_links": ["next": "/wiki/rest/api/search?cursor=abc&limit=4"]]
 let realResult = try! AtlassianBinding.searchPagesOutput(realHits, request: hitRequest, spaces: [opsSpace, teamSpace], connection: confluenceConnection, retrievedAt: "")
 let realShown = realResult["pages"] as! [[String: Any]]
-check("a real-shaped search hit takes its page and space from content and the links, drops the others, and strips match marks",
-      realShown.map { $0["id"] as? String } == ["123456"] && realResult["dropped"] as? Int == 3 && realResult["truncated"] as? Bool == true
+check("a real-shaped search hit takes its page and space from content and the links, drops the others (also a comment or blog post with a digit ID), and strips match marks",
+      realShown.map { $0["id"] as? String } == ["123456"] && realResult["dropped"] as? Int == 5 && realResult["truncated"] as? Bool == true
       && realShown[0]["title"] as? String == "Handbook" && realShown[0]["excerpt"] as? String == "The invoice process."
       && realShown[0]["url"] as? String == "https://alpha.standin.test/wiki/spaces/OPS/pages/123456")
 check("the next cursor of a list is read from next, nextCursor or the cursor parameter of _links.next",
