@@ -1037,8 +1037,8 @@ check("an event-stream answer with one message is read", event?["result"] != nil
 // MARK: Release gate
 
 print("release gate")
-check("release builds offer Atlassian Jira, and not Confluence yet, without the test switch", IntegrationProviders.released == ["atlassian"]
-      && !IntegrationProviders.confluenceReleased && IntegrationProviders.capabilities(testProviders: []) == ["jira.read": 1])
+check("release builds offer Atlassian Jira and Confluence without the test switch", IntegrationProviders.released == ["atlassian"]
+      && IntegrationProviders.confluenceReleased && IntegrationProviders.capabilities(testProviders: []) == ["jira.read": 1, "confluence.read": 1])
 check("the test switch turns on Jira and Confluence", IntegrationProviders.capabilities(testProviders: ["atlassian"]) == ["jira.read": 1, "confluence.read": 1])
 
 print(failures == 0 ? "unit: all checks passed" : "unit: \(failures) checks failed")

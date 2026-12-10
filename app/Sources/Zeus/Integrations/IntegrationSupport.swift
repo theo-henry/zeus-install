@@ -76,9 +76,9 @@ enum IntegrationProviders {
 
     static let all: [Provider] = [Provider(id: "atlassian", name: "Atlassian", products: ["Jira"], capabilities: ["jira.read": 1])]
 
-    /// Confluence reads of the Atlassian binding. Release builds offer them only when this is true, after the live check on a real site
-    /// (docs/integrations.md, "Provider release gate"); the test switch offers them beside Jira.
-    static let confluenceReleased = false
+    /// Confluence reads of the Atlassian binding. Release builds offer them only when this is true; it became true when the live
+    /// check on a real site passed (docs/integrations.md, "Provider release gate"). The test switch offers them beside Jira.
+    static let confluenceReleased = true
 
     static func confluenceOffered(testProviders: [String]) -> Bool { confluenceReleased || testProviders.contains("atlassian") }
 
