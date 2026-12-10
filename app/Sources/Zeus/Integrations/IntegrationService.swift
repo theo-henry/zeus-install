@@ -340,10 +340,10 @@ extension IntegrationBroker {
                     }
                     guard list.isEmpty || !page.isEmpty else { throw IntegrationError("provider-error") }
                     spaces += page
-                    let next = object["next"] as? String ?? object["nextCursor"] as? String
-                    guard let next, !next.isEmpty, next != cursor, !list.isEmpty else {
+                    let (next, more) = AtlassianBinding.nextCursor(object)
+                    guard let next, next != cursor, !list.isEmpty else {
                         // Without a cursor a full page cannot be told from the last one: say more may exist.
-                        return (spaces, list.count >= 50 || next != nil)
+                        return (spaces, more || list.count >= 50)
                     }
                     if spaces.count >= 500 { return (Array(spaces.prefix(500)), true) }
                     cursor = next

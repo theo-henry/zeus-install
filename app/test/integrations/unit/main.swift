@@ -867,6 +867,30 @@ let shownHits = hitResult["pages"] as! [[String: Any]]
 check("a search drops the hits of unshared spaces, of another site, with a space id only and with a bad id, and counts them",
       shownHits.map { $0["id"] as? String } == ["123456"] && hitResult["dropped"] as? Int == 4
       && (shownHits[0]["excerpt"] as? String)?.count == 500 && shownHits[0]["url"] as? String == "https://alpha.standin.test/wiki/spaces/OPS/pages/123456")
+// Seen live: a CQL search hit has its page in `content` and no space object; the space is only in the links.
+func realHit(id: String, link: String, container: String) -> [String: Any] {
+    ["content": ["id": id, "type": "page", "status": "current", "title": "Handbook", "_links": ["webui": link]],
+     "title": "@@@hl@@@Handbook@@@endhl@@@", "excerpt": "The @@@hl@@@invoice@@@endhl@@@ process.", "url": link,
+     "resultGlobalContainer": ["title": "Operations", "displayUrl": container], "lastModified": "2026-12-01T10:00:00.000Z"]
+}
+let realHits: [String: Any] = ["results": [
+    realHit(id: "123456", link: "/spaces/OPS/pages/123456/Handbook", container: "/spaces/OPS"),
+    realHit(id: "222", link: "/spaces/HR/pages/222/Salaries", container: "/spaces/HR"),
+    realHit(id: "333", link: "https://other.standin.test/wiki/spaces/OPS/pages/333/X", container: "/spaces/OPS"),
+    ["content": ["id": "att9", "type": "attachment"], "title": "file", "url": "/spaces/OPS/pages/1/f", "resultGlobalContainer": ["displayUrl": "/spaces/OPS"]],
+], "_links": ["next": "/wiki/rest/api/search?cursor=abc&limit=4"]]
+let realResult = try! AtlassianBinding.searchPagesOutput(realHits, request: hitRequest, spaces: [opsSpace, teamSpace], connection: confluenceConnection, retrievedAt: "")
+let realShown = realResult["pages"] as! [[String: Any]]
+check("a real-shaped search hit takes its page and space from content and the links, drops the others, and strips match marks",
+      realShown.map { $0["id"] as? String } == ["123456"] && realResult["dropped"] as? Int == 3 && realResult["truncated"] as? Bool == true
+      && realShown[0]["title"] as? String == "Handbook" && realShown[0]["excerpt"] as? String == "The invoice process."
+      && realShown[0]["url"] as? String == "https://alpha.standin.test/wiki/spaces/OPS/pages/123456")
+check("the next cursor of a list is read from next, nextCursor or the cursor parameter of _links.next",
+      AtlassianBinding.nextCursor(["next": "c1"]).cursor == "c1" && AtlassianBinding.nextCursor(["nextCursor": "c2"]).cursor == "c2"
+      && AtlassianBinding.nextCursor(["_links": ["next": "/wiki/api/v2/spaces?limit=50&cursor=c3"]]).cursor == "c3"
+      && AtlassianBinding.nextCursor(["_links": ["next": "/wiki/api/v2/spaces"]]).cursor == nil
+      && AtlassianBinding.nextCursor(["_links": ["next": "/wiki/api/v2/spaces"]]).more
+      && !AtlassianBinding.nextCursor(["_links": ["base": "x"]]).more)
 check("a search answer without a results list is provider-error", throwsCode("provider-error") {
     _ = try AtlassianBinding.searchPagesOutput(["pages": []], request: hitRequest, spaces: [opsSpace], connection: confluenceConnection, retrievedAt: "")
 })
@@ -968,7 +992,7 @@ if let entry = signInBroker.readRegistry().1?.connection(connectedID) {
         check("the approved Confluence page read asks for full markdown", page["id"] as? String == "123456")
     } else { check("the approved Confluence page read asks for full markdown", false) }
     if case let .value(value) = searchAnswer, let result = value as? [String: Any], let pages = result["results"] as? [[String: Any]] {
-        check("the approved Confluence search reaches the stand-in", pages.first?["id"] as? String == "123456")
+        check("the approved Confluence search reaches the stand-in", (pages.first?["content"] as? [String: Any])?["id"] as? String == "123456")
     } else { check("the approved Confluence search reaches the stand-in", false) }
     check("the approved space list uses the Atlassian stand-in", listed?.spaces == [
         ConfluenceSpaceRef(id: "65538", key: "OPS", name: "Operations"),

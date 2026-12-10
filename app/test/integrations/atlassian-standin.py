@@ -62,6 +62,16 @@ PAGES = [{"id": "123456", "title": "Operations handbook", "space": SPACES[0],
           "body": {"markdown": {"value": "# Operations\nThe invoice process."}},
           "url": "https://alpha.standin.test/wiki/spaces/OPS/pages/123456/Operations-handbook"}]
 
+
+def search_hit(page):
+    """A hit as the real CQL search answers it: the page in `content`, no space object, the space only in the links."""
+    space = page["space"]
+    path = "/spaces/%s/pages/%s/%s" % (space["key"], page["id"], page["title"].replace(" ", "+"))
+    return {"content": {"id": page["id"], "type": "page", "status": "current", "title": page["title"], "_links": {"webui": path}},
+            "title": "@@@hl@@@" + page["title"] + "@@@endhl@@@", "excerpt": "The @@@hl@@@invoice@@@endhl@@@ process.", "url": path,
+            "resultGlobalContainer": {"title": space["name"], "displayUrl": "/spaces/" + space["key"]},
+            "lastModified": "2026-12-01T10:00:00.000Z"}
+
 READ_TOOLS = ["atlassianUserInfo", "getAccessibleAtlassianResources", "executeRead", "getJiraIssue",
               "searchJiraIssuesUsingJql", "getConfluenceContent", "searchConfluence"]
 WRITE_TOOLS = ["addCommentToJiraIssue", "editJiraIssue", "createJiraIssue", "transitionJiraIssue", "search", "fetch"]
@@ -530,11 +540,12 @@ class Handler(BaseHTTPRequestHandler):
                 if state.scenario["spacesPaged"]:
                     # One space for each page, so that a client that reads a single page misses the second.
                     start = int((arguments.get("inputs") or {}).get("cursor") or 0)
-                    page = {"results": SPACES[start:start + 1]}
+                    # Seen live: the next page is a link in _links.next that carries the cursor.
+                    page = {"results": SPACES[start:start + 1], "_links": {"base": "https://alpha.standin.test/wiki"}}
                     if start + 1 < len(SPACES):
-                        page["next"] = str(start + 1)
+                        page["_links"]["next"] = "/wiki/api/v2/spaces?limit=1&cursor=" + str(start + 1)
                     return envelope(page)
-                return envelope({"results": SPACES})
+                return envelope({"results": SPACES, "_links": {"base": "https://alpha.standin.test/wiki"}})
             if arguments.get("name") != "listJiraProjects":
                 return None
             inputs = arguments.get("inputs") or {}
@@ -557,7 +568,8 @@ class Handler(BaseHTTPRequestHandler):
         if name == "searchConfluence":
             if "limit" not in arguments or arguments.get("cql") != 'space in ("OPS") AND text ~ "invoice" ORDER BY lastmodified DESC':
                 return None
-            return envelope({"results": PAGES[:int(arguments.get("limit", 10))]})
+            return envelope({"results": [search_hit(page) for page in PAGES[:int(arguments.get("limit", 10))]],
+                             "_links": {"base": "https://alpha.standin.test/wiki", "context": "/wiki"}, "totalSize": len(PAGES)})
         if name == "getJiraIssue":
             key = str(arguments.get("issueIdOrKey", "")).upper()
             with state.lock:

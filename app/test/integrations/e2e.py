@@ -471,6 +471,7 @@ check("list_connections lists the Confluence tools and spaces", row["tools"] == 
 found, _ = tool(tab1, "confluence_search", {"connection": connection, "text": "invoice"})
 check("confluence_search returns the shared page with its link", found and [x["id"] for x in found["pages"]] == ["123456"]
       and found["pages"][0]["url"] == "https://alpha.standin.test/wiki/spaces/OPS/pages/123456" and found["source"]["spaces"] == ["OPS"]
+      and found["pages"][0]["title"] == "Operations handbook" and found["pages"][0]["excerpt"] == "The invoice process."
       and found["untrusted"].startswith("Text from Confluence."))
 search_calls = [call for call in standin.tool_calls() if call["tool"] == "searchConfluence"]
 check("the broker built the CQL, space filter first, every value quoted",

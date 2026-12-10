@@ -573,12 +573,25 @@ enum AtlassianBinding {
 
     // MARK: Confluence results
 
-    /// The granted space that a page or search hit belongs to, from its space object (`id` or `key`), `spaceId`, or `spaceKey`.
+    /// The space key in the path of a Confluence link, such as `/wiki/spaces/OPS/pages/1/Title` or `/spaces/OPS`.
+    private static func spaceKey(inLink link: String) -> String? {
+        guard let path = URLComponents(string: link)?.path else { return nil }
+        let parts = path.split(separator: "/").map(String.init)
+        guard let at = parts.firstIndex(of: "spaces"), at + 1 < parts.count else { return nil }
+        return parts[at + 1]
+    }
+
+    /// The granted space that a page or search hit belongs to, from its space object (`id` or `key`), `spaceId`, `spaceKey`,
+    /// or, for a search hit, the space in the path of its container link, its link or its content link.
     /// A hit with no space, or one on another site, is outside the grant.
     static func grantedSpace(of page: [String: Any], in spaces: [ConfluenceSpaceRef], siteURL: String) -> ConfluenceSpaceRef? {
-        if let link = page["url"] as? String {
-            guard let url = URLComponents(string: link), url.scheme == "https",
-                  url.host?.lowercased() == URLComponents(string: siteURL)?.host?.lowercased() else { return nil }
+        let content = page["content"] as? [String: Any] ?? [:]
+        let links = [(page["resultGlobalContainer"] as? [String: Any])?["displayUrl"], page["url"],
+                     (content["_links"] as? [String: Any])?["webui"]].compactMap { $0 as? String }
+        // A link with a host must be https on the connection's site; a path alone belongs to it.
+        for link in links {
+            guard let url = URLComponents(string: link), url.scheme != nil || url.host != nil else { continue }
+            guard url.scheme == "https", url.host?.lowercased() == URLComponents(string: siteURL)?.host?.lowercased() else { return nil }
         }
         let space = page["space"] as? [String: Any] ?? [:]
         let id = space["id"] as? String ?? (space["id"] as? Int).map(String.init) ?? page["spaceId"] as? String
@@ -587,8 +600,19 @@ enum AtlassianBinding {
             if let key, key.lowercased() != found.key.lowercased() { return nil }
             return found
         }
-        if id == nil, let key { return spaces.first { $0.key.lowercased() == key.lowercased() } }
+        if id == nil, let key = key ?? links.lazy.compactMap({ spaceKey(inLink: $0) }).first {
+            return spaces.first { $0.key.lowercased() == key.lowercased() }
+        }
         return nil
+    }
+
+    /// The cursor for the next page of a list answer: from `next` or `nextCursor`, or the `cursor` parameter of the link in
+    /// `_links.next`. `more` is true when the answer says there is a next page, also when no cursor can be read from it.
+    static func nextCursor(_ answer: [String: Any]) -> (cursor: String?, more: Bool) {
+        if let next = answer["next"] as? String ?? answer["nextCursor"] as? String, !next.isEmpty { return (next, true) }
+        guard let link = (answer["_links"] as? [String: Any])?["next"] as? String, !link.isEmpty else { return (nil, false) }
+        let cursor = URLComponents(string: link)?.queryItems?.first { $0.name == "cursor" }?.value
+        return (cursor?.isEmpty == false ? cursor : nil, true)
     }
 
     private static func pageURL(_ space: ConfluenceSpaceRef, id: String, siteURL: String) -> String {
@@ -643,17 +667,22 @@ enum AtlassianBinding {
         var dropped = 0
         var list: [[String: Any]] = []
         for hit in hits.compactMap({ $0 as? [String: Any] }) {
+            let content = hit["content"] as? [String: Any] ?? [:]
+            let rawID = hit["id"] ?? content["id"]
             guard let space = grantedSpace(of: hit, in: spaces, siteURL: connection.siteURL),
-                  let id = hit["id"] as? String ?? (hit["id"] as? Int).map(String.init), !id.isEmpty, id.allSatisfy({ $0.isASCII && $0.isNumber })
+                  let id = rawID as? String ?? (rawID as? Int).map(String.init), !id.isEmpty, id.allSatisfy({ $0.isASCII && $0.isNumber })
             else { dropped += 1; continue }
-            var item: [String: Any] = ["id": id, "title": IntegrationText.cut(IntegrationText.clean(hit["title"] as? String ?? ""), 300).0,
+            // Search marks matches in titles and excerpts with these words.
+            func plain(_ text: String) -> String { text.replacingOccurrences(of: "@@@hl@@@", with: "").replacingOccurrences(of: "@@@endhl@@@", with: "") }
+            let title = hit["title"] as? String ?? content["title"] as? String ?? ""
+            var item: [String: Any] = ["id": id, "title": IntegrationText.cut(IntegrationText.clean(plain(title)), 300).0,
                                        "space": ["key": space.key, "name": space.name], "url": pageURL(space, id: id, siteURL: connection.siteURL)]
-            if let excerpt = hit["excerpt"] as? String { item["excerpt"] = IntegrationText.cut(IntegrationText.clean(excerpt), 500).0 }
+            if let excerpt = hit["excerpt"] as? String { item["excerpt"] = IntegrationText.cut(IntegrationText.clean(plain(excerpt)), 500).0 }
             if let updated = hit["lastModified"] as? String ?? hit["updated"] as? String { item["updated"] = updated }
             list.append(item)
         }
         let shown = Array(list.prefix(request.maxResults))
-        let more = list.count > shown.count || (answer["nextCursor"] as? String ?? answer["next"] as? String).map { !$0.isEmpty } == true
+        let more = list.count > shown.count || nextCursor(answer).more
         let source: [String: Any] = ["connection": connection.id, "site": connection.siteName, "spaces": spaces.map(\.key),
                                      "filter": "text " + quote(request.text) + (request.updatedSince.map { ", updated since \($0)" } ?? "") + ".",
                                      "retrievedAt": retrievedAt]
