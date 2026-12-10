@@ -261,7 +261,7 @@ Debug test actions: `test-integration-sheet:<n>` presses button `n` of the open 
 
 `IntegrationProviders.released` lists the providers that release builds offer; it lists Atlassian in this build.
 A provider that is not released is not in the status event and has no capability in `hello`, so the adapter lists no Jira tool.
-`IntegrationProviders.confluenceReleased` is true since the Confluence live check passed on a real site (below), which drove the broker through the stub launcher and adapter, not a Claude Code chat; a debug build with the test switch offers Jira and Confluence in any case.
+`IntegrationProviders.confluenceReleased` is true since the Confluence live check passed on a real site (below), including one chat of Claude Code with the Zeus Editor adapter and the Zeus guidance; a debug build with the test switch offers Jira and Confluence in any case.
 Atlassian was added when all of these held:
 
 1. The three parts (zeus, the app, Zeus Editor) are released.
@@ -271,7 +271,7 @@ Atlassian was added when all of these held:
 
 Confluence was added when this also held:
 
-4. A live check on a real Atlassian Cloud site passed in a debug build with a test keychain: connect, list the spaces through `executeRead` (222 spaces over five pages), name the new space on the Share sheet, Cancel leaving the grant unchanged, Share granting exactly that space, a search and a page read with the source link, `out-of-grant` for a link into an unshared space and for another real space that was not shared, `invalid-arguments` for another site and for model-supplied CQL, `confluence-not-found` for a missing page, no email, site, title or token in the audit or trace, and sign-out removing the test keychain items. It showed two things the first design had wrong, now in the binding: a list answer carries its next page as a link in `_links.next` with the `cursor` inside it, and a search hit has its page in `content` and no space object (the space is only in the path of its links, and a title or excerpt carries `@@@hl@@@` match marks). The site was one the maintainer already used.
+4. A live check on a real Atlassian Cloud site passed in a debug build with a test keychain: connect, list the spaces through `executeRead` (222 spaces over five pages), name the new space on the Share sheet, Cancel leaving the grant unchanged, Share granting exactly that space, a search and a page read with the source link, `out-of-grant` for a link into an unshared space and for another real space that was not shared, `invalid-arguments` for another site and for model-supplied CQL, `confluence-not-found` for a missing page, no email, site, title or token in the audit or trace, and sign-out removing the test keychain items. The same check ran one chat of Claude Code, started with the adapter of Zeus Editor `main` and a copy of Zeus with its own hooks (the stand-ins there were the project record and a `gh` that names a test account on the raw-row list): the model called `list_connections`, `confluence_search` and `confluence_get_page` for the shared space and answered with the `source.url` of the page. It showed two things the first design had wrong, now in the binding: a list answer carries its next page as a link in `_links.next` with the `cursor` inside it, and a search hit has its page in `content` and no space object (the space is only in the path of its links, and a title or excerpt carries `@@@hl@@@` match marks). The site was one the maintainer already used.
 
 ## 9. Versions and older parts
 
