@@ -107,7 +107,14 @@ final class MicrosoftGraphClient {
     private func check(_ answer: HTTPAnswer, _ meaning: Meaning) throws {
         switch answer.status {
         case 200 ..< 300: return
-        case 401: throw Unauthorized()
+        case 401:
+            // SharePoint refuses a B2B guest with 401 and `accessDenied` while the token is valid; only a token Graph does not
+            // accept (`InvalidAuthenticationToken`) is worth a refresh.
+            if Self.graphCode(answer) == "accessDenied" {
+                IntegrationTrace.log("graph 401: accessDenied")
+                throw meaning.forbidden
+            }
+            throw Unauthorized()
         case 403:
             IntegrationTrace.log("graph 403: \(Self.graphCode(answer))")
             throw meaning.forbidden
@@ -260,10 +267,10 @@ final class MicrosoftGraphClient {
         return (result.filter { seen.insert($0.id).inserted }, truncated)
     }
 
-    /// The metadata of one file or folder (never its content).
     /// A 403 or 404 on one file is that file's refusal, not the administrator's: it must not become the connection's state.
     private static let fileMeaning = Meaning(forbidden: IntegrationError("file-not-found"), notFound: IntegrationError("file-not-found"))
 
+    /// The metadata of one file or folder (never its content).
     func item(drive: String, id: String, token: String, cancel: HTTPCancel? = nil) throws -> [String: Any] {
         try get("/drives/\(Self.escaped(drive))/items/\(Self.escaped(id))?$select=id,name,webUrl,size,file,folder,parentReference,lastModifiedDateTime",
                 token: token, meaning: Self.fileMeaning, cancel: cancel)

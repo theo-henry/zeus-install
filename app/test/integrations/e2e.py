@@ -920,6 +920,14 @@ time.sleep(8)
 request_id = post({"type": "integration-check", "connection": own})
 check("a check after the wait passes and the connection is ready again", (result(tab, request_id) or {}).get("ok"))
 
+# Entra gives no refresh token when offline_access is refused: no connection is made.
+microsoft.scenario(noRefresh=True)
+count = len(registry()["body"]["connections"])
+answer, ended = ms_connect("")
+check("a sign-in without a refresh token fails with Microsoft's words and adds no connection", ended and ended["phase"] == "failed"
+      and ended["error"]["code"] == "no-offline-access" and "Microsoft" in ended["error"]["message"] and len(registry()["body"]["connections"]) == count)
+microsoft.scenario(noRefresh=False)
+
 # A guest of the client's organization: no root site, no organization record, no OneDrive.
 microsoft.scenario(user="b", guest=True)
 answer, ended = ms_connect("client.example")

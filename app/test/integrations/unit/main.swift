@@ -1157,9 +1157,20 @@ do {
           && MicrosoftBinding.holder(of: officeItem(drive: "b!other"), in: [acmePath]) == nil
           && MicrosoftBinding.holder(of: officeItem(path: "/drives/b!me/root:/Clients/Acme/../Other"), in: [acmePath]) == nil)
     check("a folder's path survives a round trip and an old grant has none", IntegrationGrant(json: folderGrant.json) == folderGrant && MicrosoftResourceRef(json: acme.json)?.path == nil)
-    check("a cached token of one provider is never used for the other", throwsCode("unknown-connection") {
-        _ = try ConnectionRuntimes(http: RotatingTokenHTTP(), secrets: MemoryIntegrationKeys(), resource: resource, pin: pin).graphToken(connection())
-    })
+    // A Graph token cached by a sign-in must not be sent to Atlassian, and an Atlassian token must not be sent to Graph.
+    var microsoftEntry = connection("c-fedcba9876543210")
+    microsoftEntry.provider = MicrosoftBinding.providerID
+    microsoftEntry.resource = "https://graph.microsoft.com"
+    let crossing = ConnectionRuntimes(http: RotatingTokenHTTP(), secrets: MemoryIntegrationKeys(), resource: resource, pin: pin)
+    crossing.signedIn(microsoftEntry.id, tokens: OAuthTokens(access: "graph-cached", refresh: "r", expiresAt: Date().addingTimeInterval(3600), scopes: nil))
+    check("a cached Graph token is not given to the Atlassian path", throwsCode("unknown-connection") { _ = try crossing.accessToken(microsoftEntry) }
+          && throwsCode("unknown-connection") { try crossing.withAccess(microsoftEntry) { _, _ in 0 } })
+    check("an Atlassian connection never gets a Graph token", throwsCode("unknown-connection") { _ = try crossing.graphToken(connection()) })
+    check("a grant of one project is found by its own project and instance only",
+          connection(grants: [grantA, IntegrationGrant(project: "beta", instance: "p-0000000000000002", jiraProjects: [bravo], grantedAt: "x")])
+              .grant(project: "acme", instance: "p-0000000000000001")?.jiraProjects == [alpha]
+          && connection(grants: [grantA]).grant(project: "beta", instance: "p-0000000000000002") == nil
+          && connection(grants: [grantA]).grant(project: "acme", instance: "p-0000000000000002") == nil)
 
     // Sign-in answers
     check("a consent refusal of the administrator is approval-needed", throwsCode("approval-needed") {
@@ -1192,7 +1203,7 @@ do {
         _ = try FileText.pdf(Data("x".utf8), command: script("hang", "exec sleep 30"), timeLimit: 1)
     })
     check("a child that writes more than the limit is refused", throwsCode("file-unreadable") {
-        _ = try FileText.pdf(Data("x".utf8), command: script("flood", "cat >/dev/null; yes"), outputLimit: 1000)
+        _ = try FileText.pdf(Data("x".utf8), command: script("flood", "cat >/dev/null; head -c 5000 /dev/zero | tr '\\0' x"), outputLimit: 1000)
     })
     check("a child that fails is file-unreadable", throwsCode("file-unreadable") {
         _ = try FileText.pdf(Data("x".utf8), command: script("fail", "cat >/dev/null; exit 3"))

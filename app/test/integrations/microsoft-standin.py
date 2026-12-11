@@ -31,6 +31,7 @@ SCENARIO_DEFAULTS = {
     "bigFile": False,        # the file metadata says 30 MB
     "guest": False,          # the account is a guest of the client's organization: no root site, organization or OneDrive
     "forbiddenItem": False,  # the metadata of Notes.txt answers 403
+    "noRefresh": False,      # the token answer holds no refresh token (offline_access refused)
     "throttle": False,       # the next Graph call answers 429
 }
 
@@ -194,6 +195,11 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 return self.reply(400, {"error": "unsupported_grant_type"})
             refresh = "refresh-" + secrets.token_hex(8)
+            if scenario["noRefresh"]:
+                access = "access-" + secrets.token_hex(8)
+                STATE.setdefault("access", {})[access] = info
+                return self.reply(200, {"token_type": "Bearer", "scope": scenario["scope"], "expires_in": scenario["tokenExpiresIn"],
+                                        "access_token": access, "id_token": jwt({"tid": info["tenant"], "oid": USERS[info["user"]]["oid"], "name": USERS[info["user"]]["name"]})})
             access = "access-" + secrets.token_hex(8)
             STATE["refresh"][refresh] = info
             STATE.setdefault("access", {})[access] = info
@@ -265,8 +271,11 @@ class Handler(BaseHTTPRequestHandler):
         if throttled:
             return self.reply(429, {"error": {"code": "activityLimitReached"}}, headers={"Retry-After": "7"})
         guest = STATE["scenario"]["guest"] and tenant == CLIENT
-        if guest and (path in ("/sites/root", "/organization") or path.startswith("/me/drive")):
+        if guest and path == "/organization":
             return self.reply(403, {"error": {"code": "accessDenied"}})
+        # SharePoint refuses a B2B guest with 401 and accessDenied while the token is valid.
+        if guest and (path == "/sites/root" or path.startswith("/me/drive")):
+            return self.reply(401, {"error": {"code": "accessDenied"}})
         if path == "/organization":
             return self.reply(200, {"value": [{"displayName": "Apolix Test Organization" if tenant == OWN else "Client Test Organization"}]})
         if path == "/me":
