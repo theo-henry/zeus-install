@@ -5,7 +5,7 @@
 # Use --update to rewrite the list from the files as they are now (it never adds a file).
 set -euo pipefail
 
-cd "$(git rev-parse --show-toplevel)"
+cd "$(git rev-parse --show-toplevel)" || exit 1
 CAP=1000
 LIST=.github/file-length-ratchet.txt
 

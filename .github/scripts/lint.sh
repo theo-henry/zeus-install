@@ -4,7 +4,7 @@
 # --fast skips swift-format, which takes about 40 s on the whole app, and checks only the staged shell scripts.
 set -uo pipefail
 
-cd "$(git rev-parse --show-toplevel)"
+cd "$(git rev-parse --show-toplevel)" || exit 1
 fast=0
 [ "${1:-}" = "--fast" ] && fast=1
 status=0
