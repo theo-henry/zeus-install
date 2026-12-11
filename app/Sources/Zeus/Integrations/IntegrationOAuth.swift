@@ -34,6 +34,8 @@ struct OAuthTokens {
     let refresh: String?
     let expiresAt: Date
     let scopes: [String]?
+    /// The OpenID Connect identity token, when the provider sends one (Microsoft).
+    var idToken: String? = nil
 }
 
 struct PKCE {
@@ -199,7 +201,7 @@ enum IntegrationOAuth {
         let expires = IntegrationJSON.int(object["expires_in"]) ?? 3600
         let scopes = (object["scope"] as? String).map { $0.split(separator: " ").map(String.init) }
         return OAuthTokens(access: access, refresh: (object["refresh_token"] as? String).flatMap { $0.isEmpty ? nil : $0 },
-                           expiresAt: now.addingTimeInterval(TimeInterval(expires)), scopes: scopes)
+                           expiresAt: now.addingTimeInterval(TimeInterval(expires)), scopes: scopes, idToken: object["id_token"] as? String)
     }
 
     static func exchange(_ endpoints: OAuthEndpoints, client: String, code: String, redirect: String, verifier: String,
@@ -256,6 +258,9 @@ final class LoopbackListener {
     }
 
     var redirectURI: String { "http://127.0.0.1:\(port)\(IntegrationOAuth.callbackPath)" }
+
+    /// Microsoft's public-client rule matches `http://localhost` with any port; it does not match `127.0.0.1`.
+    var localhostRedirectURI: String { "http://localhost:\(port)\(IntegrationOAuth.callbackPath)" }
 
     func cancel() {
         lock.lock()

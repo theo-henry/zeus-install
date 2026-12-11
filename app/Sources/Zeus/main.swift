@@ -5,6 +5,11 @@ if CommandLine.arguments.dropFirst().first == "--automations-tick" {
     exit(AutomationCenter.headlessTick())
 }
 
+// A file of Microsoft 365 becomes text in a child process of the app (IntegrationFileText.swift), away from the broker.
+if CommandLine.arguments.dropFirst().first == FileText.childArgument {
+    exit(PDFTextChild.run())
+}
+
 let application = NSApplication.shared
 let delegate = AppDelegate()
 application.delegate = delegate

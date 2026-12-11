@@ -29,6 +29,8 @@ final class BrokerChannel {
     var channelID = ""
     weak var launcher: BrokerChannel?
     var claudeStart: Int64 = 0
+    /// The Zeus Editor build that the adapter sent in its `hello` (`client.build`); 0 when it sent none.
+    var build = 0
     var active = 0
     var waiting: [(id: Int, tool: String, arguments: [String: Any])] = []
     var cancels: [Int: HTTPCancel] = [:]
@@ -81,6 +83,8 @@ final class IntegrationBroker {
     let capabilities: [String: Int]
     let resource: URL
     let pin: HostPin
+    let microsoft: MicrosoftEndpoints
+    let graph: MicrosoftGraphClient
 
     private var listener: Int32 = -1
     private var acceptSource: DispatchSourceRead?
@@ -115,7 +119,14 @@ final class IntegrationBroker {
             resource = URL(string: AtlassianBinding.resource)!
             pin = HostPin(authorities: Set(AtlassianBinding.pinnedHosts), allowLoopbackHTTP: false)
         }
-        connections = ConnectionRuntimes(http: http, secrets: keys, resource: resource, pin: pin)
+        let clientID = config.testMicrosoftClientID ?? MicrosoftBinding.builtInClientID
+        if let test = config.testMicrosoftURL, test.host != nil {
+            microsoft = .standIn(test, clientID: clientID)
+        } else {
+            microsoft = .release(clientID: clientID)
+        }
+        graph = MicrosoftGraphClient(endpoints: microsoft, http: http)
+        connections = ConnectionRuntimes(http: http, secrets: keys, resource: resource, pin: pin, microsoft: microsoft)
     }
 
     // MARK: Socket
@@ -370,7 +381,7 @@ final class IntegrationBroker {
                 refuse(channel, id, IntegrationError("bad-request"))
                 return
             }
-            guard AtlassianBinding.tools[tool] != nil else {
+            guard AtlassianBinding.tools[tool] != nil || MicrosoftBinding.tools[tool] != nil else {
                 refuse(channel, id, IntegrationError("unknown-tool"))
                 audit.record(op: "call", tool: "unknown", outcome: "unknown-tool")
                 return
@@ -447,6 +458,7 @@ final class IntegrationBroker {
                 channel.launcher = launcher
                 channel.claude = launcher.claude
                 channel.claudeStart = launcher.claude.flatMap { facts.facts($0)?.start } ?? 0
+                channel.build = IntegrationJSON.int((message["client"] as? [String: Any])?["build"]) ?? 0
                 channel.channelID = "ch-" + IntegrationRandom.hex(8)
                 answer(channel, id, ["protocol": 1, "app": config.appVersion, "channel": channel.channelID, "capabilities": capabilities])
                 IntegrationTrace.log("adapter of session \(ticket.session) connected")
@@ -569,16 +581,21 @@ final class IntegrationBroker {
         if connection.paused { return (.failure(IntegrationError("connection-paused")), project, connectionID) }
         let runtimeState = connections.state(connection, connecting: false).state
         if ["needs-sign-in", "provider-changed", "approval-needed"].contains(runtimeState) {
-            return (.failure(IntegrationError(runtimeState)), project, connectionID)
+            return (.failure(IntegrationError(runtimeState).forProvider(connection.provider)), project, connectionID)
         }
         // 8: the capability of the tool.
-        guard let capability = AtlassianBinding.tools[tool], capabilities[capability] ?? 0 >= 1 else { return done(IntegrationError("unknown-tool")) }
+        guard let capability = AtlassianBinding.tools[tool] ?? MicrosoftBinding.tools[tool], capabilities[capability] ?? 0 >= 1,
+              (MicrosoftBinding.tools[tool] != nil) == (connection.provider == MicrosoftBinding.providerID),
+              MicrosoftBinding.tools[tool] == nil || queue.sync(execute: { channel.build }) >= MicrosoftBinding.firstAdapterBuild
+        else { return done(IntegrationError("unknown-tool")) }
         // 9, 10: the arguments and the pre-check.
         let output: [String: Any]
         do {
-            if let left = connections.rateLimitLeft(connection.id) { throw IntegrationError.rateLimited(left) }
+            if let left = connections.rateLimitLeft(connection.id) { throw IntegrationError.rateLimited(left, provider: connection.provider) }
             let retrievedAt = IntegrationTime.string()
-            if tool == "confluence_get_page" {
+            if MicrosoftBinding.tools[tool] != nil {
+                output = try microsoftOutput(tool: tool, arguments: arguments, connection: connection, grant: grant, cancel: cancel)
+            } else if tool == "confluence_get_page" {
                 let request = try AtlassianBinding.confluencePageRequest(arguments)
                 let pageID = try AtlassianBinding.pageID(request, grant: grant, siteURL: connection.siteURL)
                 let value = try providerCall(connection, confluence: true, cancel: cancel) { client, token in
@@ -634,7 +651,7 @@ final class IntegrationBroker {
             }
         } catch let error as IntegrationError {
             if error.code == "provider-error" { IntegrationTrace.log("tool call ended provider-error") }
-            return done(cancel.cancelled ? IntegrationError("cancelled") : error)
+            return done(cancel.cancelled ? IntegrationError("cancelled") : error.forProvider(connection.provider))
         } catch {
             IntegrationTrace.log("tool call ended with an error that is not an integration error")
             return done(IntegrationError("provider-error"))
@@ -668,6 +685,51 @@ final class IntegrationBroker {
         }
     }
 
+    // MARK: Microsoft 365 calls
+
+    /// The tools of Microsoft 365 after the checks 1 to 8 (docs/integrations.md, "The checks of a call"): the arguments, the
+    /// pre-check against the grant, the Graph call, and the result check.
+    private func microsoftOutput(tool: String, arguments: [String: Any], connection: IntegrationConnection, grant: IntegrationGrant,
+                                 cancel: HTTPCancel) throws -> [String: Any] {
+        func call<T>(_ body: @escaping (String) throws -> T) throws -> T {
+            try connections.withGraph(connection, graph: graph) { token in
+                if cancel.cancelled { throw IntegrationError("cancelled") }
+                return try body(token)
+            }
+        }
+        if tool == "sharepoint_search" {
+            let request = try MicrosoftBinding.searchRequest(arguments)
+            let scope = try MicrosoftBinding.scope(request, grant: grant)
+            let body = MicrosoftBinding.searchBody(request, scope: scope)
+            let answer = try call { try self.graph.search(body, token: $0, cancel: cancel) }
+            let (output, dropped) = try MicrosoftBinding.searchOutput(answer, request: request, scope: scope, grant: grant)
+            if dropped > 0 { IntegrationTrace.log("sharepoint search dropped \(dropped) hits outside the shared sites and folders") }
+            return output
+        }
+        let request = try MicrosoftBinding.fileRequest(arguments)
+        let shared = grant.sharepointSites + grant.oneDriveFolders
+        let metadata: [String: Any]
+        if let (drive, item) = MicrosoftBinding.split(itemID: request.file) {
+            metadata = try call { try self.graph.item(drive: drive, id: item, token: $0, cancel: cancel) }
+        } else {
+            // A link: only one on a shared site or folder is looked up.
+            guard request.file.lowercased().hasPrefix("https://"), MicrosoftBinding.addressParts(request.file) != nil else {
+                throw IntegrationError.invalid("file", "must be a search ID or a link on a shared site or folder")
+            }
+            guard MicrosoftBinding.resource(holding: request.file, in: shared) != nil else { throw IntegrationError("out-of-grant") }
+            metadata = try call { try self.graph.item(webURL: request.file, token: $0, cancel: cancel) }
+        }
+        guard let id = metadata["id"] as? String, let drive = (metadata["parentReference"] as? [String: Any])?["driveId"] as? String,
+              MicrosoftBinding.isItemID(MicrosoftBinding.itemID(drive: drive, item: id)) else { throw IntegrationError("provider-error") }
+        // The check before any content: the item's own address must lie in a shared site or folder.
+        let checked = try MicrosoftBinding.checkedItem(metadata, drive: drive, id: id, grant: grant)
+        guard let kind = MicrosoftBinding.fileKind(name: checked.name) else { throw IntegrationError("unsupported-file") }
+        guard checked.size <= MicrosoftBinding.maxFileBytes else { throw IntegrationError("file-too-large") }
+        let data = try call { try self.graph.content(drive: drive, id: id, asPDF: kind == "convert", token: $0, cancel: cancel) }
+        let text = kind == "text" ? FileText.plain(data) : try FileText.pdf(data, command: config.pdfTextCommand)
+        return MicrosoftBinding.fileOutput(url: checked.url, text: text)
+    }
+
     // MARK: list_connections
 
     func list(_ context: CallContext) -> [String: Any] {
@@ -694,8 +756,19 @@ final class IntegrationBroker {
         guard state == .ok, let body else { return unavailable("registry-error", IntegrationError.message(for: "registry-error")) }
         let attempts = signIns.connecting
         let jiraTools = capabilities["jira.read"] ?? 0 >= 1 ? ["jira_get_issue", "jira_search"] : []
+        let build = queue.sync { context.channel.build }
+        let microsoftOn = capabilities["sharepoint.read"] ?? 0 >= 1 && build >= MicrosoftBinding.firstAdapterBuild
         let rows: [[String: Any]] = body.connections.compactMap { connection in
             guard let grant = connection.grant(project: projectID, instance: instance) else { return nil }
+            if connection.provider == MicrosoftBinding.providerID {
+                // An adapter before the first Microsoft build, or a channel without sharepoint.read, never hears of Microsoft.
+                guard microsoftOn else { return nil }
+                return ["connection": connection.id, "provider": connection.provider, "displayName": connection.displayName,
+                        "account": connection.accountName, "site": ["name": connection.siteName, "url": connection.siteURL],
+                        "access": "read", "state": connections.state(connection, connecting: attempts.contains(connection.id)).state,
+                        "tools": MicrosoftBinding.toolNames, "jiraProjects": [Any](),
+                        "sharepointSites": grant.sharepointSites.map(\.summary), "oneDriveFolders": grant.oneDriveFolders.map(\.summary)]
+            }
             // Confluence tools are listed only for a connection that holds the Confluence scopes; the others need one Reconnect.
             let confluenceReady = capabilities["confluence.read"] ?? 0 >= 1 && AtlassianBinding.hasConfluenceScopes(connection.grantedScopes)
             let tools = jiraTools + (confluenceReady ? ["confluence_get_page", "confluence_search"] : [])

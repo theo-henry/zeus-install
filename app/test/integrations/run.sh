@@ -17,7 +17,8 @@ case "$PART" in
     trap 'rm -rf "$WORK"' EXIT
     sources=()
     for file in IntegrationSupport IntegrationRegistry IntegrationKeychain IntegrationAuth AtlassianBinding IntegrationHTTP \
-      IntegrationOAuth IntegrationPolicy IntegrationConnections IntegrationBroker IntegrationService; do
+      IntegrationOAuth IntegrationPolicy IntegrationConnections IntegrationBroker IntegrationService \
+      MicrosoftBinding MicrosoftGraph IntegrationFileText; do
       sources+=("$APP_DIR/Sources/Zeus/Integrations/$file.swift")
     done
     if ! swiftc "${sources[@]}" "$TEST_DIR/unit/main.swift" -o "$WORK/unit" 2>"$WORK/build.log"; then

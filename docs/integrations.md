@@ -65,7 +65,7 @@ The broker reads the peer pid of each connection (`LOCAL_PEERPID`), and the pare
 | Adapter | `call` (`tool`, `arguments`) | The tool output, or an error |
 | Adapter | `cancel` (`call`) | `{}`; the call answers `cancelled` |
 
-`capabilities` is `{"jira.read": 1}` when Atlassian is available, with `"confluence.read": 1` when Confluence is offered (`IntegrationProviders.confluenceOffered`), else `{}`.
+`capabilities` is `{"jira.read": 1}` when Atlassian is available, with `"confluence.read": 1` when Confluence is offered (`IntegrationProviders.confluenceOffered`) and `"sharepoint.read": 1` when Microsoft 365 is offered (`IntegrationProviders.microsoftOffered`), else `{}`.
 At most 4 calls run at a time on one channel; more calls wait in order.
 Protocol 1 has no write operation: a write tool or an unknown tool gets `unknown-tool`, and an unknown op gets `bad-request`.
 
@@ -80,7 +80,7 @@ For each `call`, the broker runs these checks in order; the first failure answer
 5. The registry is readable and verified. Else `registry-error`.
 6. The connection has a grant whose project ID and project instance equal the policy's project. Else `no-connection`.
 7. The connection state: `connection-paused`, `needs-sign-in`, `provider-changed`, or `approval-needed`.
-8. The tool's capability. Else `unknown-tool`.
+8. The tool's capability, that the tool belongs to the connection's provider, and, for a SharePoint tool, that the adapter's `hello` said `client.build` 186 or later. Else `unknown-tool`.
 9. The arguments, against the tool's input schema. Else `invalid-arguments` with `field`.
 10. The Jira project of the request is in the grant. Else `out-of-grant`.
 11. An access token in memory, or a refresh with the Keychain refresh token: `keychain-unavailable`, `needs-sign-in`, or `offline`.
@@ -112,7 +112,7 @@ A file one revision ahead of the item (a stop between the two writes) is accepte
 A reset deletes every connection item of the Keychain service, also the items of a damaged registry, then the registry and its key item.
 A sign-out cancels a reconnect of the same connection that is in progress, and a reset cancels every connect and reconnect in progress, so a sign-in that ends later stores no Keychain item and no registry entry.
 
-A connection is one account on one Atlassian site.
+A connection is one account on one Atlassian site, or one account in one Microsoft 365 organization.
 Its ID (`c-` and 16 hex characters) never changes; a sign-in with another account or site makes a new connection, or fails with `different-account` at a reconnect.
 
 A grant gives one Zeus project read access to listed Jira projects (by ID, at most 50) of one connection.
@@ -155,7 +155,7 @@ The sign-in is OAuth 2.1 for a public client (`IntegrationOAuth.swift`, `Integra
 7. The Keychain item first, then the registry entry. A failure stores nothing.
 
 The sign-in must end within 5 minutes of the browser step.
-No HTTP request of the broker follows a redirect: a 3xx answer is `provider-error`, so a bearer token never goes to another host.
+No HTTP request of the broker follows a redirect: a 3xx answer is `provider-error`, so a bearer token never goes to another host. The one exception is the Microsoft file download, whose redirect is read by hand and followed without the token (section 5b).
 **Sign out** deletes the Keychain item and the registry entry, then revokes the refresh token (best effort).
 
 ## 5. Atlassian binding
@@ -191,6 +191,19 @@ The whole result has at most 32,000 characters; the oldest comments go first, th
 `offline` and `rate-limited` never mean that the consultant is signed out.
 During `rate-limited`, calls and checks wait without a provider call.
 
+## 5b. Microsoft 365 binding
+
+Provider `microsoft` (Microsoft 365, read only) reads SharePoint sites and OneDrive folders through Microsoft Graph. It follows the wire contract of Zeus Editor (`docs/integrations.md` there): capability `sharepoint.read`, tools `sharepoint_search` and `sharepoint_get_file`, grants with `sharepointSites` and `oneDriveFolders` (at most 50 each, `{id, name}`), one connection per organization, and a selected OneDrive folder holds everything below it.
+
+- **Sign-in.** An Entra public client (authorization code with PKCE, redirect `http://localhost:<port>/integrations/callback` on a listener bound to 127.0.0.1; Entra matches `localhost` with any port and does not match `127.0.0.1`). There is no dynamic client registration and no revocation endpoint, so sign-out only forgets the token, and the Keychain item holds the Apolix client ID (`MicrosoftBinding.builtInClientID`). Scopes: `openid`, `profile` (without it Entra leaves the account's `oid` out of the identity token), `offline_access`, and under `https://graph.microsoft.com/` `User.Read`, `Sites.Read.All` and `Files.Read.All`. `Files.Read.All` is needed because OneDrive's `/me/drive` is not covered by `Sites.Read.All`; the administrator's consent request must name it. An answer that grants fewer scopes is `approval-needed`.
+- **Organization.** The page sends only the provider, so the app's Connect sheet has a text field: empty signs in to the consultant's own organization (authority `organizations`), a domain such as `client.com` or a tenant ID signs in to that organization, anything else is `invalid-organization` before the browser opens. The `tid` of the identity token is the connection's `cloudID` and its `oid` the account ID; `/me` confirms the account. A guest of a client's organization usually cannot read `/sites/root`, `/organization` or its own OneDrive there, so none of them is required: the connection is then named from the typed organization, with the organization's sign-in address as its address, and the OneDrive list is empty without changing the connection's state. A client's organization is a connection of its own. A reconnect stays in the connection's organization and must be the same account (`different-account`).
+- **Registry.** The connection has issuer `<login>/<tid>/v2.0`, resource `https://graph.microsoft.com`, the root SharePoint address as `siteURL`, and the organization's name as `siteName`. A grant adds `sharepointSites` and `oneDriveFolders`, each `{id, name, url}`; the fields are written only when not empty, so a registry without Microsoft keeps its shape and MAC. A folder ID is `<driveId>:<itemId>`, and a folder grant also stores its path from the root of its drive: an Office file's `webUrl` can be a viewer page, so a folder holds a file by its drive and the path above it, as well as by address.
+- **Enforcement.** Every address is checked by host and path parts (no `.`/`..` parts, also written `%2e`, no port, no user name, https only). A grant on a site at the root of a host does not hold `/sites/`, `/teams/` or `/personal/`. The broker builds the search (KQL `path:` clauses of the grant, `IsDocument:true`, each word of the model's text quoted, `filetype:`, `LastModifiedTime>=`) and drops every hit outside the grant, counted in the trace. A file is read only after its metadata lies in the grant (`out-of-grant`): its `webUrl` lies in a granted site or folder address, or, for a OneDrive folder, its drive is the folder's and its parent path (parts split before decoding, no dot parts) lies below the folder's path; an item or drive other than the one asked for is `provider-boundary-violation`.
+- **Files.** Word, PowerPoint and Excel files are fetched as PDF (`?format=pdf`); PDF text is read in a child process of the app (its own executable with `--integrations-pdf-text`, PDFKit, an empty environment, a 20-second limit and a 1 MB output cap); `txt`, `md` and `csv` are read directly. The limit is 25 MiB; the text is cut to 12,000 characters. The Graph download redirect is read by hand, checked against Microsoft's hosts, and sent without the bearer token.
+- **Output.** `sharepoint_search` returns `{untrusted, files[{id, name, site, updated, snippet, url}]}`; `sharepoint_get_file` returns `{untrusted, url, text}`.
+- **Compatibility.** The status event carries a `capabilities` map. Microsoft appears (provider, attempts, connections, grants, `integration-resources` lists) only for a page whose `integrations-status` request said `microsoft: 1`, and only for an adapter whose `hello` says `client.build` 186 or later on a channel with `sharepoint.read`; `list_connections` rows of Microsoft carry `sharepointSites` and `oneDriveFolders` and no `confluenceSpaces` or `needsReconnect`.
+- **Release gate.** `IntegrationProviders.microsoftReleased` is false and `MicrosoftBinding.builtInClientID` and `builtInTenantID` are empty until Apolix's IDs are built in and a live check on a real organization passed. The registration whose client ID is built in must be: accounts in any organizational directory (client organizations need it, and `organizations` is refused for a one-directory app), the Mobile and desktop redirect `http://localhost/integrations/callback`, delegated `User.Read`, `Sites.Read.All` and `Files.Read.All` with `openid`, `profile` and `offline_access`, administrator consent for Apolix, and Allow public client flows left at No (Zeus signs in with an authorization code and PKCE, so device-code sign-in stays off). An empty organization field signs in to `builtInTenantID` when it is set. The directory ID is public (the organization's OpenID configuration names it, and the `tid` of a sign-in confirms it); only the client ID and the registration update need someone with access to the organization's Entra ID. A debug build turns it on with `ZEUS_APP_TEST_PROVIDERS=microsoft`, and may use `ZEUS_APP_TEST_MICROSOFT_URL` (a stand-in) and `ZEUS_APP_TEST_MICROSOFT_CLIENT_ID` (a client of a test).
+
 ## 6. Settings page bridge
 
 At document start, every Zeus page gets `window.zeusApp.integrations = {version: 1}`.
@@ -203,13 +216,13 @@ An EU tab gets only `integrations-status` with `thisTab.state` `eu` and no provi
 
 | Message | Sheet | Answer |
 |---|---|---|
-| `integrations-status` | No | `integrations-status` |
+| `integrations-status` (optional `microsoft: 1`: only a page that says it hears of Microsoft 365, its connections, attempts, grants and capability `sharepoint.read`) | No | `integrations-status`, with the `capabilities` map |
 | `integration-connect` (`provider`) | Connect | `integration-result` with the attempt, then `integration-connect-progress` events |
 | `integration-connect-cancel` (`attempt`) | No | `integration-result`; progress `cancelled` |
 | `integration-connect-site` (`attempt`, `cloudId`) | No | `integration-result`; progress `done` or `failed` |
 | `integration-reconnect` (`connection`) | Reconnect | `integration-result`, then progress events |
-| `integration-resources` (`connection`) | No | `integration-resources` (at most 500 Jira projects, `jiraProjects`, and at most 500 Confluence spaces, `confluenceSpaces`, with `confluenceTruncated`; `confluence` is `null`, `reconnect-needed` for a connection without the Confluence scopes, or the error code of the space list, which never fails the Jira list) |
-| `integration-grant` (`connection`, `project`, `jiraProjects`, optional `confluenceSpaces`: at most 50 IDs, kept as they are when omitted) | Grant, for an increase only | `integration-result` |
+| `integration-resources` (`connection`) | No | `integration-resources` (at most 500 Jira projects, `jiraProjects`, and at most 500 Confluence spaces, `confluenceSpaces`, with `confluenceTruncated`; for a Microsoft connection from a page that said `microsoft: 1`, the SharePoint sites `sharepointSites` and the OneDrive folders `oneDriveFolders` (each `{id, name}`) with `sharepointTruncated` and `oneDriveTruncated`, an empty `oneDriveFolders` for an account without a OneDrive there, and empty Jira and Confluence fields; `confluence` is `null`, `reconnect-needed` for a connection without the Confluence scopes, or the error code of the space list, which never fails the Jira list) |
+| `integration-grant` (`connection`, `project`, `jiraProjects`, optional `confluenceSpaces`: at most 50 IDs, kept as they are when omitted; for a Microsoft connection `sharepointSites` and `oneDriveFolders` instead, at most 50 IDs each, and `jiraProjects` is refused) | Grant, for an increase only | `integration-result` |
 | `integration-pause` (`connection`, `paused`) | Resume, for `paused: false` only | `integration-result` |
 | `integration-check` (`connection`) | No | `integration-result` |
 | `integration-rename` (`connection`, `displayName`) | No | `integration-result` |
@@ -235,9 +248,9 @@ There is one sheet at a time; another request gets `busy`.
 
 | Sheet | Title | Action |
 |---|---|---|
-| Connect | "Connect Atlassian?" | Open browser |
-| Reconnect | "Sign in to Atlassian again?" | Open browser |
-| Grant | "Share Jira with “<project name>”?", "Share Confluence with …?" or "Share Jira and Confluence with …?" (with the account, the site, the Jira projects and Confluence spaces, each new one marked “new”, and "Read only in Zeus") | Share |
+| Connect | "Connect Atlassian?" or "Connect Microsoft 365?" (with a field for the organization) | Open browser |
+| Reconnect | "Sign in to Atlassian again?" or "Sign in to Microsoft 365 again?" | Open browser |
+| Grant | "Share Jira with “<project name>”?", "Share Confluence with …?" or "Share Jira and Confluence with …?" (with the account, the site, the Jira projects and Confluence spaces, each new one marked “new”, and "Read only in Zeus"); a Microsoft grant is "Share SharePoint with …?" with the organization, the SharePoint sites and the OneDrive folders "with everything inside them" | Share |
 | Resume | "Resume <display name>?" | Resume |
 | Sign out | "Sign out of <display name>?" | Sign out |
 | Reset | "Reset integrations?" | Reset |
@@ -248,14 +261,16 @@ Release builds ignore these (`DebugEnvironment`).
 
 | Switch | Effect |
 |---|---|
-| `ZEUS_APP_TEST_PROVIDERS=atlassian` | Turns on the Atlassian provider, Confluence included. |
+| `ZEUS_APP_TEST_PROVIDERS=atlassian` | Turns on the Atlassian provider, Confluence included. `microsoft` turns on Microsoft 365. |
+| `ZEUS_APP_TEST_MICROSOFT_URL=http://127.0.0.1:<port>` | The Microsoft stand-in origin for sign-in, Graph (`/v1.0`) and downloads. `http` is allowed only for 127.0.0.1. |
+| `ZEUS_APP_TEST_MICROSOFT_CLIENT_ID=<id>` | The Entra client ID of a test, in place of the built-in one. |
 | `ZEUS_APP_TEST_SHEET_TEXT=<file>` | Debug builds append the title and text of each sheet to this file, one JSON line each. |
 | `ZEUS_APP_TEST_ATLASSIAN_URL=http://127.0.0.1:<port>` | The stand-in origin: the resource origin and the only pinned host. `http` is allowed only for 127.0.0.1. |
 | `ZEUS_APP_TEST_INTEGRATIONS_BROWSER=follow` | The app follows the authorization URL itself, in place of the system browser. |
 | `ZEUS_APP_TEST_KEYCHAIN=<file>` | The keychain file of a test, for the integration items too. |
 | `ZEUS_APP_TEST_KEYCHAIN_NO_UI=1` | A needed macOS keychain question becomes `keychain-unavailable`. |
 
-Debug test actions: `test-integration-sheet:<n>` presses button `n` of the open sheet (0 is Cancel), `test-integration-sheet-key` sends Return to it, `test-integration-frame-post:<json>` posts from an artifact frame, `test-integration-open-popup` and `test-integration-popup-post:<json>` post from a Zeus Editor pop-up, and `test-integration-navigate:<url>` loads another page in the last tab.
+Debug test actions: `test-integration-sheet:<n>` presses button `n` of the open sheet (0 is Cancel), `test-integration-sheet-key` sends Return to it, `test-integration-sheet-text:<text>` types into the organization field of the Microsoft Connect sheet, `test-integration-frame-post:<json>` posts from an artifact frame, `test-integration-open-popup` and `test-integration-popup-post:<json>` post from a Zeus Editor pop-up, and `test-integration-navigate:<url>` loads another page in the last tab.
 
 ## 8. Provider release gate
 
@@ -293,4 +308,6 @@ Each test uses only stand-ins: no real tenant and no real account.
 - `app/test/sim/run.sh --integrations` checks the bridge and the sheets in the real app: messages from a review pop-up, an artifact frame, or a page of another `127.0.0.1` port are ignored; Return presses Cancel; an increase without **Share** changes nothing; a decrease applies before the answer; **Open in a new tab** opens a new tab that resumes the session with the draft and then closes the old tab and its Claude Code, keeps the old tab when the resume fails or the old tab becomes busy meanwhile, and refuses a busy tab and a tab whose launcher does not answer.
   `app/test/sim/run.sh --eu-simple` checks that an EU tab gets only the `eu` status and that EU sessions get no socket.
 
-Not tested here: the real Atlassian endpoint and a real Jira tenant (checked live once before release, see section 8, and not in the automated tests), and the release test with the installed Claude Code, Zeus, and Zeus Editor together.
+- `app/test/integrations/microsoft-standin.py` stands in for Entra and Graph: two organizations, a site and a OneDrive folder tree, search, downloads behind a redirect, and a real one-page PDF.
+
+Not tested here: the real Microsoft endpoints and a real Microsoft 365 organization (checked live before release), the real Atlassian endpoint and a real Jira tenant (checked live once before release, see section 8, and not in the automated tests), and the release test with the installed Claude Code, Zeus, and Zeus Editor together.

@@ -1038,6 +1038,185 @@ let event = AtlassianMCPClient.message(HTTPAnswer(status: 200, headers: ["conten
                                                   body: Data("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{}}\n\n".utf8)), id: 3)
 check("an event-stream answer with one message is read", event?["result"] != nil)
 
+// MARK: Microsoft 365
+
+// Intent: the SharePoint binding of ZEI-24 keeps every answer inside the shared sites and folders, and keeps the wire shape
+// that docs/integrations.md of Zeus Editor pins for `sharepoint.read`.
+print("microsoft 365")
+do {
+    let host = "https://own.sharepoint.test"
+    let delivery = MicrosoftResourceRef(id: "own.sharepoint.test,d0,d1", name: "Delivery", url: host + "/sites/Delivery")
+    let root = MicrosoftResourceRef(id: "own.sharepoint.test,r0,r1", name: "Communication site", url: host)
+    let acme = MicrosoftResourceRef(id: "b!me:F2", name: "Clients/Acme", url: "https://own-my.sharepoint.test/personal/a/Documents/Clients/Acme")
+    let microsoftGrant = IntegrationGrant(project: "acme", instance: "p-0000000000000001", jiraProjects: [], sharepointSites: [delivery],
+                                          oneDriveFolders: [acme], grantedAt: "2026-12-05T09:05:00Z")
+
+    // The organization of a connection
+    check("an empty organization is the person's own", (try? MicrosoftBinding.authority(organization: "  ")) == "organizations")
+    check("a client domain is that organization, in lower case", (try? MicrosoftBinding.authority(organization: "Client.COM")) == "client.com")
+    check("a tenant ID is that organization", (try? MicrosoftBinding.authority(organization: "22222222-2222-4222-8222-222222222222")) != nil)
+    check("a space inside is not an organization", throwsCode("invalid-organization") { _ = try MicrosoftBinding.authority(organization: "client .com") })
+    check("a link or a path is not an organization", throwsCode("invalid-organization") { _ = try MicrosoftBinding.authority(organization: "https://client.com") }
+          && throwsCode("invalid-organization") { _ = try MicrosoftBinding.authority(organization: "client.com/x") }
+          && throwsCode("invalid-organization") { _ = try MicrosoftBinding.authority(organization: "common") })
+
+    // Scopes: OneDrive folders need Files.Read.All
+    check("Sites.Read.All without Files.Read.All is not enough", !MicrosoftBinding.hasReadScopes(["User.Read", "Sites.Read.All"]))
+    check("Entra's list without the resource prefix is enough", MicrosoftBinding.hasReadScopes(["User.Read", "Sites.Read.All", "Files.Read.All", "openid"]))
+
+    // Addresses
+    func inside(_ scope: String, _ url: String) -> Bool { MicrosoftBinding.contains(scope: scope, url: url) }
+    check("a file below a shared site is inside it", inside(delivery.url, host + "/sites/Delivery/Shared%20Documents/Plan.docx"))
+    check("a site whose name only starts the same is not inside", !inside(delivery.url, host + "/sites/Delivery2/Plan.docx"))
+    check("dot segments, also escaped, are refused", !inside(delivery.url, host + "/sites/Delivery/../Finance/x.docx")
+          && !inside(delivery.url, host + "/sites/Delivery/%2e%2e/Finance/x.docx"))
+    check("a port, a user name and http are refused", !inside(delivery.url, "https://own.sharepoint.test:8443/sites/Delivery/x.docx")
+          && !inside(delivery.url, "https://u@own.sharepoint.test/sites/Delivery/x.docx") && !inside(delivery.url, "http://own.sharepoint.test/sites/Delivery/x.docx"))
+    check("another host is refused", !inside(delivery.url, "https://other.sharepoint.test/sites/Delivery/x.docx"))
+    check("a host in another case is the same host, and a sibling in another case is not inside",
+          inside(delivery.url, "https://OWN.SharePoint.TEST/sites/Delivery/x.docx") && !inside(delivery.url, "https://OWN.SharePoint.TEST/sites/DELIVERY2/x.docx"))
+    check("a control character or a backslash in the address is refused", !inside(delivery.url, host + "/sites/Delivery/x\u{0}.docx")
+          && !inside(delivery.url, host + "/sites/Delivery/a\nb.docx") && !inside(delivery.url, host + "/sites/Delivery/..\\Finance/x.docx"))
+    check("the root site does not hold the sites below it", inside(root.url, host + "/Shared%20Documents/x.docx") && !inside(root.url, host + "/sites/Finance/x.docx")
+          && !inside(root.url, host + "/personal/a/x.docx"))
+    check("a folder holds its subfolders", inside(acme.url, acme.url + "/2026/brief.txt") && !inside(acme.url, "https://own-my.sharepoint.test/personal/a/Documents/Clients/Other/x.txt"))
+
+    // The grant record
+    check("a Microsoft grant survives a round trip", IntegrationGrant(json: microsoftGrant.json) == microsoftGrant)
+    check("a grant without Microsoft fields keeps its earlier JSON", grantA.json["sharepointSites"] == nil && grantA.json["oneDriveFolders"] == nil)
+    var tooMany = microsoftGrant.json
+    tooMany["sharepointSites"] = (0 ..< 51).map { ["id": "s\($0)", "name": "n", "url": host + "/sites/s\($0)"] }
+    check("a grant with more than 50 sites is refused", IntegrationGrant(json: tooMany) == nil)
+    check("a new OneDrive folder is an increase", IntegrationGrants.changeFolders(current: microsoftGrant, to: ["b!me:F2", "b!me:F1"]) == .increase(added: ["b!me:F1"])
+          && IntegrationGrants.changeSites(current: microsoftGrant, to: []) == .decrease)
+
+    // Tool arguments and scope
+    let search = try MicrosoftBinding.searchRequest(["connection": "c-0123456789abcdef", "text": "invoice process"])
+    check("a search with no site covers every shared site and folder", (try? MicrosoftBinding.scope(search, grant: microsoftGrant))?.addresses == [delivery.url, acme.url])
+    check("a search with no shared place is out-of-grant", throwsCode("out-of-grant") {
+        _ = try MicrosoftBinding.scope(search, grant: IntegrationGrant(project: "acme", instance: "p-1", jiraProjects: [alpha], grantedAt: "x"))
+    })
+    let finance = try MicrosoftBinding.searchRequest(["connection": "c-0123456789abcdef", "text": "x", "site": host + "/sites/Finance"])
+    check("a search of a site that is not shared is out-of-grant", throwsCode("out-of-grant") { _ = try MicrosoftBinding.scope(finance, grant: microsoftGrant) })
+    check("an unknown argument is refused", throwsCode("invalid-arguments") {
+        _ = try MicrosoftBinding.searchRequest(["connection": "c-0123456789abcdef", "text": "x", "query": "path:x"])
+    })
+
+    // The query that the broker builds
+    let hostile = try MicrosoftBinding.searchRequest(["connection": "c-0123456789abcdef", "text": "a OR path:\"https://x\" b*", "fileType": "pdf", "updatedSince": "2026-01-02"])
+    let kql = MicrosoftBinding.kql(hostile, scope: try MicrosoftBinding.scope(hostile, grant: microsoftGrant))
+    check("the model's words are only quoted words", kql.contains("\"OR\"") && kql.contains("\"path:\\\"https://x\\\"\"") && kql.contains("\"b*\""))
+    check("the scope and the file filters come from the broker", kql.hasPrefix("(path:\"" + delivery.url + "\" OR path:\"" + acme.url + "\") AND IsDocument:true")
+          && kql.hasSuffix("AND filetype:pdf AND LastModifiedTime>=2026-01-02"))
+
+    // Results
+    func hit(_ id: String, _ url: String, drive: String = "b!d", folder: Bool = false) -> [String: Any] {
+        var resource: [String: Any] = ["id": id, "name": "Plan.docx", "webUrl": url, "lastModifiedDateTime": "2026-12-01T10:00:00Z", "parentReference": ["driveId": drive]]
+        if folder { resource["folder"] = [String: Any]() }
+        return ["summary": "The <c0>invoice</c0> process.", "resource": resource]
+    }
+    let answer: [String: Any] = ["value": [["hitsContainers": [["hits": [
+        hit("I1", delivery.url + "/Shared%20Documents/Plan.docx"),
+        hit("I2", host + "/sites/Finance/Shared%20Documents/Budget.xlsx"),
+        hit("I3", delivery.url + "/Folder", folder: true),
+        hit("I4", delivery.url + "/../Finance/x.docx"),
+    ]]]]]]
+    let (output, dropped) = try MicrosoftBinding.searchOutput(answer, request: search, scope: try MicrosoftBinding.scope(search, grant: microsoftGrant), grant: microsoftGrant)
+    let files = output["files"] as? [[String: Any]] ?? []
+    check("a hit outside the shared places, a folder and a dot-segment link are dropped and counted", files.count == 1 && dropped == 3)
+    check("a file has exactly the contract fields", Set(files.first?.keys ?? [:].keys) == ["id", "name", "site", "updated", "snippet", "url"]
+          && files.first?["id"] as? String == "b!d:I1" && files.first?["site"] as? String == "Delivery" && files.first?["snippet"] as? String == "The invoice process.")
+    check("the result says that its text is untrusted", (output["untrusted"] as? String)?.hasPrefix("Text from SharePoint.") == true)
+
+    // Files: the check comes before any content
+    func item(_ url: String, id: String = "I1", drive: String = "b!d") -> [String: Any] {
+        ["id": id, "name": "Plan.docx", "webUrl": url, "size": 100, "parentReference": ["driveId": drive]]
+    }
+    check("a file outside the grant is out-of-grant", throwsCode("out-of-grant") {
+        _ = try MicrosoftBinding.checkedItem(item(host + "/sites/Finance/x.docx"), drive: "b!d", id: "I1", grant: microsoftGrant)
+    })
+    check("another item than the one asked for is a boundary violation", throwsCode("provider-boundary-violation") {
+        _ = try MicrosoftBinding.checkedItem(item(delivery.url + "/x.docx", id: "I2"), drive: "b!d", id: "I1", grant: microsoftGrant)
+    })
+    check("another drive than the one asked for is a boundary violation", throwsCode("provider-boundary-violation") {
+        _ = try MicrosoftBinding.checkedItem(item(delivery.url + "/x.docx", drive: "b!other"), drive: "b!d", id: "I1", grant: microsoftGrant)
+    })
+    check("a file in the grant passes", (try? MicrosoftBinding.checkedItem(item(delivery.url + "/x.docx"), drive: "b!d", id: "I1", grant: microsoftGrant))?.size == 100)
+    check("Word, PDF and text files are read, an image is not", MicrosoftBinding.fileKind(name: "a.DOCX") == "convert" && MicrosoftBinding.fileKind(name: "a.pdf") == "pdf"
+          && MicrosoftBinding.fileKind(name: "a.md") == "text" && MicrosoftBinding.fileKind(name: "a.png") == nil)
+    let long = MicrosoftBinding.fileOutput(url: delivery.url, text: String(repeating: "x", count: 20000))
+    check("the text of a file is cut to 12000 characters", (long["text"] as? String)?.count ?? 0 <= 12000)
+
+
+    // OneDrive folders hold a file by drive and path: an Office file's web address can be a viewer page
+    var acmePath = acme
+    acmePath.path = "Clients/Acme"
+    func officeItem(drive: String = "b!me", path: String = "/drives/b!me/root:/Clients/Acme/2026") -> [String: Any] {
+        ["id": "I9", "name": "Deck.docx", "size": 10, "webUrl": "https://own-my.sharepoint.test/personal/a/_layouts/15/Doc.aspx?sourcedoc=%7BX%7D",
+         "parentReference": ["driveId": drive, "path": path]]
+    }
+    let folderGrant = IntegrationGrant(project: "acme", instance: "p-1", jiraProjects: [], oneDriveFolders: [acmePath], grantedAt: "x")
+    check("a viewer-page Office file below a shared folder is inside it", MicrosoftBinding.holder(of: officeItem(), in: [acmePath])?.id == "b!me:F2"
+          && (try? MicrosoftBinding.checkedItem(officeItem(), drive: "b!me", id: "I9", grant: folderGrant))?.name == "Deck.docx")
+    check("the same file in a sibling folder, another drive, or with a dot segment is not", MicrosoftBinding.holder(of: officeItem(path: "/drives/b!me/root:/Clients/Other"), in: [acmePath]) == nil
+          && MicrosoftBinding.holder(of: officeItem(drive: "b!other"), in: [acmePath]) == nil
+          && MicrosoftBinding.holder(of: officeItem(path: "/drives/b!me/root:/Clients/Acme/../Other"), in: [acmePath]) == nil)
+    check("a folder's path survives a round trip and an old grant has none", IntegrationGrant(json: folderGrant.json) == folderGrant && MicrosoftResourceRef(json: acme.json)?.path == nil)
+    // A Graph token cached by a sign-in must not be sent to Atlassian, and an Atlassian token must not be sent to Graph.
+    var microsoftEntry = connection("c-fedcba9876543210")
+    microsoftEntry.provider = MicrosoftBinding.providerID
+    microsoftEntry.resource = "https://graph.microsoft.com"
+    let crossing = ConnectionRuntimes(http: RotatingTokenHTTP(), secrets: MemoryIntegrationKeys(), resource: resource, pin: pin)
+    crossing.signedIn(microsoftEntry.id, tokens: OAuthTokens(access: "graph-cached", refresh: "r", expiresAt: Date().addingTimeInterval(3600), scopes: nil))
+    check("a cached Graph token is not given to the Atlassian path", throwsCode("unknown-connection") { _ = try crossing.accessToken(microsoftEntry) }
+          && throwsCode("unknown-connection") { try crossing.withAccess(microsoftEntry) { _, _ in 0 } })
+    check("an Atlassian connection never gets a Graph token", throwsCode("unknown-connection") { _ = try crossing.graphToken(connection()) })
+    check("a grant of one project is found by its own project and instance only",
+          connection(grants: [grantA, IntegrationGrant(project: "beta", instance: "p-0000000000000002", jiraProjects: [bravo], grantedAt: "x")])
+              .grant(project: "acme", instance: "p-0000000000000001")?.jiraProjects == [alpha]
+          && connection(grants: [grantA]).grant(project: "beta", instance: "p-0000000000000002") == nil
+          && connection(grants: [grantA]).grant(project: "acme", instance: "p-0000000000000002") == nil)
+
+    // Sign-in answers
+    check("a consent refusal of the administrator is approval-needed", throwsCode("approval-needed") {
+        _ = try MicrosoftOAuth.code(from: ["state": "s", "error": "access_denied", "error_description": "AADSTS65001: The user or administrator has not consented"], state: "s")
+    })
+    check("a person who closes the consent page is cancelled-in-browser", throwsCode("cancelled-in-browser") {
+        _ = try MicrosoftOAuth.code(from: ["state": "s", "error": "access_denied", "error_description": "The user has denied access"], state: "s")
+    })
+    func token(_ claims: String) -> String { "e30." + Data(claims.utf8).base64EncodedString().replacingOccurrences(of: "=", with: "") + "." }
+    check("the identity token names the organization and the account", MicrosoftBinding.claims(idToken: token("{\"tid\":\"T\",\"oid\":\"O\"}"))?["tid"] as? String == "T")
+    check("a download may go to a Microsoft host, never to another", MicrosoftEndpoints.release(clientID: "x").allowsDownload(URL(string: "https://own.sharepoint.com/_layouts/download.aspx"))
+          && !MicrosoftEndpoints.release(clientID: "x").allowsDownload(URL(string: "https://sharepoint.com.evil.test/x"))
+          && !MicrosoftEndpoints.release(clientID: "x").allowsDownload(URL(string: "http://own.sharepoint.com/x")))
+    check("release builds keep Microsoft off until its check passed", !IntegrationProviders.microsoftOffered(testProviders: [])
+          && IntegrationProviders.microsoftOffered(testProviders: ["microsoft"]))
+}
+
+
+// Intent: a hostile or broken PDF can hang, flood or crash only the child process, never the app (ZEI-24, file text).
+print("pdf text child")
+do {
+    func script(_ name: String, _ body: String) -> (path: String, arguments: [String]) {
+        let path = work + "/" + name + ".sh"
+        try? body.write(toFile: path, atomically: true, encoding: .utf8)
+        return ("/bin/sh", [path])
+    }
+    let big = Data(repeating: 0x25, count: 5_000_000)
+    check("the text that the child writes is the text of the file", (try? FileText.pdf(Data("x".utf8), command: script("ok", "cat >/dev/null; echo hello"))) == "hello\n")
+    check("a child that does not end is stopped by the time limit", throwsCode("file-unreadable") {
+        _ = try FileText.pdf(Data("x".utf8), command: script("hang", "exec sleep 30"), timeLimit: 1)
+    })
+    check("a child that writes more than the limit is refused", throwsCode("file-unreadable") {
+        _ = try FileText.pdf(Data("x".utf8), command: script("flood", "cat >/dev/null; head -c 5000 /dev/zero | tr '\\0' x"), outputLimit: 1000)
+    })
+    check("a child that fails is file-unreadable", throwsCode("file-unreadable") {
+        _ = try FileText.pdf(Data("x".utf8), command: script("fail", "cat >/dev/null; exit 3"))
+    })
+    check("a child that ends without reading a large file does not end this process", (try? FileText.pdf(big, command: script("deaf", "exit 0"))) == "")
+    check("no child program is file-unreadable", throwsCode("file-unreadable") { _ = try FileText.pdf(Data(), command: nil) })
+}
+
 // MARK: Release gate
 
 print("release gate")
