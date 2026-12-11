@@ -78,7 +78,7 @@ enum MicrosoftBinding {
     static let providerName = "Microsoft 365"
     /// Entra authority of a sign-in without an organization: any work or school account.
     static let defaultAuthority = "organizations"
-    /// The Entra app registration of Apolix that Zeus signs in with (a public client with the redirect `http://localhost`).
+    /// The Entra app registration of Apolix that Zeus signs in with (a public client with the redirect `http://localhost/integrations/callback`, any port).
     /// Empty until Apolix IT has registered Zeus: release builds do not offer Microsoft 365 without it, and debug builds read
     /// `ZEUS_APP_TEST_MICROSOFT_CLIENT_ID`.
     static let builtInClientID = ""
