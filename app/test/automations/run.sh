@@ -1,4 +1,6 @@
 #!/bin/bash
+# check runs its test, in single quotes, with eval: shellcheck does not see the variables and commands in it.
+# shellcheck disable=SC2016,SC2034
 # Test of the automations (docs/automations.md).
 # Part 1, unit: the rules file and the plan of the runs (app/Sources/Zeus/AutomationSchedule.swift, main.swift).
 # Part 2, end to end without windows: the debug app binary runs the tick of the LaunchAgent (`Zeus --automations-tick`)
@@ -94,7 +96,7 @@ tick() { # now [extra env...]
 }
 
 runs_of() { { cd "$SUPPORT/automation-runs/a-0123abcd" 2>/dev/null && ls -d r-* 2>/dev/null; } | wc -l | tr -d ' '; }
-newest() { (cd "$SUPPORT/automation-runs/a-0123abcd" && ls -d r-* | sort | tail -1); }
+newest() { find "$SUPPORT/automation-runs/a-0123abcd" -mindepth 1 -maxdepth 1 -name 'r-*' | sed 's|.*/||' | sort | tail -1; }
 field() { python3 -c 'import json,sys; v=json.load(open(sys.argv[1]))[sys.argv[2]]; print("null" if v is None else v)' "$SUPPORT/automation-runs/a-0123abcd/$1/run.json" "$2"; }
 calls() { wc -l <"$CALLS" | tr -d ' '; }
 

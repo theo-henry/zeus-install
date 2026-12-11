@@ -40,8 +40,8 @@
 #   --eu-status-line  used by the Zeus app before each EU session: EU gets the status line of Standard again
 #                (eu_mirror_status_line). Installs nothing else.
 
-# ShellCheck 0.11 reports SC2218 for helpers that are defined before main runs (0.10 does not).
-# shellcheck disable=SC2218
+# ShellCheck 0.11 reports SC2218 for helpers that are defined before main runs (0.10 does not). SC2030 and SC2031: eu_step hands the result of its subshell back through a file, on purpose.
+# shellcheck disable=SC2218,SC2030,SC2031
 set -euo pipefail
 
 ZEUS_REPO="theo-henry/zeus"
@@ -1015,7 +1015,7 @@ install_gcloud() {
   local file="google-cloud-cli-$GCLOUD_VERSION-darwin-$arch.tar.gz"
   download "https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/$file" "$WORK_DIR/$file" "$sha256"
   mkdir -p "$WORK_DIR/gcloud"
-  tar -xzf "$WORK_DIR/$file" -C "$WORK_DIR/gcloud" && [ -x "$WORK_DIR/gcloud/google-cloud-sdk/bin/gcloud" ] ||
+  { tar -xzf "$WORK_DIR/$file" -C "$WORK_DIR/gcloud" && [ -x "$WORK_DIR/gcloud/google-cloud-sdk/bin/gcloud" ]; } ||
     fail "The Google Cloud CLI could not be unpacked."
   mv "$WORK_DIR/gcloud/google-cloud-sdk" "$GCLOUD_DIR" ||
     fail "The Google Cloud CLI could not be moved to ~/google-cloud-sdk."

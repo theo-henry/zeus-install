@@ -2,7 +2,7 @@
 # Length ratchet for code files. A new file may have at most 1000 lines. A file listed in
 # .github/file-length-ratchet.txt may have at most the lines listed there, and the list only goes down:
 # when a listed file gets shorter, the check asks to lower its limit, and a file at or under 1000 lines leaves the list.
-# Use --update to rewrite the list from the files as they are now (it never adds a file).
+# Use --update to lower the limits to the files as they are now. It never adds a file or raises a limit, and it fails while a file is over its limit.
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)" || exit 1
@@ -13,6 +13,7 @@ update=0
 [ "${1:-}" = "--update" ] && update=1
 
 status=0
+grown=0
 fail() { echo "file-length: $*" >&2; status=1; }
 
 # A code file is a tracked file with a code extension or a shell shebang.
@@ -20,7 +21,7 @@ code_files() {
   git ls-files -z | while IFS= read -r -d '' f; do
     [ -f "$f" ] || continue
     case "$f" in
-      *.sh|*.swift|*.py|*.js|*.ts) echo "$f" ;;
+      *.sh|*.swift|*.py|*.js|*.mjs|*.cjs|*.ts) echo "$f" ;;
       *) head -c 64 "$f" 2>/dev/null | head -n 1 | grep -Eq '^#!.*(sh|bash|zsh)( |$)' && echo "$f" ;;
     esac
   done
@@ -49,6 +50,7 @@ while IFS= read -r f; do
   if [ -z "$limit" ]; then
     [ "$lines" -le "$CAP" ] || fail "$f has $lines lines; a new or unlisted file may have at most $CAP. Split it."
   elif [ "$lines" -gt "$limit" ]; then
+    grown=1
     fail "$f has $lines lines; its limit is $limit, and the limit only goes down. Make it shorter."
   elif [ "$lines" -le "$CAP" ]; then
     fail "$f has $lines lines, now within $CAP: remove it from $LIST."
@@ -56,7 +58,8 @@ while IFS= read -r f; do
     fail "$f has $lines lines, under its limit of $limit: lower the limit to $lines in $LIST (or run $0 --update)."
   fi
   if [ -n "$limit" ] && [ "$lines" -gt "$CAP" ]; then
-    new_list+="$f $lines"$'\n'
+    keep=$(( lines < limit ? lines : limit ))
+    new_list+="$f $keep"$'\n'
   fi
 done < <(code_files)
 
@@ -71,7 +74,7 @@ if [ "$update" -eq 1 ]; then
     printf '%s' "$new_list" | sort
   } > "$LIST"
   echo "file-length: rewrote $LIST"
-  exit 0
+  exit "$grown"
 fi
 
 [ "$status" -eq 0 ] && echo "file-length: ok"

@@ -763,9 +763,9 @@ if wants settings || wants button; then
   # The text came in as terminal input of a resumed session, without Enter.
   resumed_terminal_has() {
     local pid
-    for pid in $(grep " resume " "$STATE/sessions" | awk '{print $1}'); do
+    while read -r pid; do
       grep -q "^$pid input $(printf %s "$1" | xxd -p)$" "$STATE/sessions" && return 0
-    done
+    done < <(awk '/ resume /{print $1}' "$STATE/sessions")
     return 1
   }
   # Three tabs: Solvias with the tab name "Solvias QA"; unsent text in the message box; a busy turn, an open

@@ -9,8 +9,8 @@ INT_TEST_DIR="$APP_DIR/test/integrations"
 
 # Called by the cleanup of run.sh.
 integrations_cleanup() {
-  [ -n "${INT_STANDIN_PID:-}" ] && kill "$INT_STANDIN_PID" 2>/dev/null || true
-  [ -n "${INT_KEYCHAIN:-}" ] && security delete-keychain "$INT_KEYCHAIN" >/dev/null 2>&1 || true
+  { [ -n "${INT_STANDIN_PID:-}" ] && kill "$INT_STANDIN_PID" 2>/dev/null; } || true
+  { [ -n "${INT_KEYCHAIN:-}" ] && security delete-keychain "$INT_KEYCHAIN" >/dev/null 2>&1; } || true
   [ -n "${INT_ROOT:-}" ] && rm -rf "$INT_ROOT"
   return 0
 }

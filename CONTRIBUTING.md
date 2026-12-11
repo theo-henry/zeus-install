@@ -81,7 +81,7 @@ Lint the shell scripts and the Swift app, and check the file lengths:
 .github/scripts/lint.sh
 ```
 
-It needs `shellcheck` (`brew install shellcheck`) and the `swift format` command of the Swift toolchain.
+It needs `shellcheck` (`brew install shellcheck`) and the `swift format` command, which only the Swift 6 toolchain (Xcode 16 or later) includes.
 `.swift-format` holds the rules: it checks for bugs, import order, and modern syntax, not layout.
 To run only the fast checks on the staged files before each commit, turn on the versioned hook once per clone:
 
@@ -90,7 +90,7 @@ git config core.hooksPath .githooks
 ```
 
 A new code file has at most 1,000 lines.
-Nine files are longer now; `.github/file-length-ratchet.txt` lists them with limits that only go down.
+Some files are longer now; `.github/file-length-ratchet.txt` lists them with limits that only go down.
 Lower a limit with `.github/scripts/check-file-length.sh --update` after you shorten a file, and split a file instead of raising its limit.
 
 ### Test rule

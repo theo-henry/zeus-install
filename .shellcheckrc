@@ -1,5 +1,5 @@
-# Settings for shellcheck, read by .github/scripts/lint.sh.
+# Settings for shellcheck, which reads this file by itself when it runs from the repository root.
 # The sim scripts have no shebang: run.sh sources them.
 shell=bash
-# The tests run their checks as strings (check "name" '...'), so shellcheck cannot see where a variable is read.
-disable=SC2034
+# lint.sh runs shellcheck without -x, because following every sourced file makes it much slower.
+disable=SC1091

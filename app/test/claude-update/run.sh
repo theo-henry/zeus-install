@@ -1,4 +1,6 @@
 #!/bin/bash
+# check runs its test, in single quotes, with eval: shellcheck does not see the variables and commands in it.
+# shellcheck disable=SC2034
 # Test of the step claude (7) of install.sh on a Mac that has Claude Code: the installer updates it to the newest version
 # with the method that installed it (claude update, npm, or Homebrew), never with sudo, and within a time
 # limit. A failed or stopped update is a warning, and the installer continues.

@@ -31,12 +31,16 @@ shell_files=""
 while IFS= read -r f; do
   [ -f "$f" ] && is_shell "$f" && shell_files+="$f"$'\n'
 done < <(list_files)
-if [ -n "$shell_files" ] && ! printf '%s' "$shell_files" | tr '\n' '\0' | xargs -0 -n 1 -P 4 shellcheck --severity=warning; then
+if [ -n "$shell_files" ] && ! printf '%s' "$shell_files" | tr '\n' '\0' | xargs -0 -n 1 -P 4 shellcheck; then
   echo "lint: shellcheck found problems" >&2
   status=1
 fi
 
 if [ "$fast" -eq 0 ]; then
+  if ! swift format --version >/dev/null 2>&1; then
+    echo "lint: the swift format command needs the Swift 6 toolchain (Xcode 16 or later)" >&2
+    exit 1
+  fi
   # swift-format cannot switch off its layout findings, so only the rules in .swift-format count: drop the layout ones.
   swift_out=$(swift format lint --configuration .swift-format -r -p app/Sources app/test 2>&1 |
     grep -vE '\[(AddLines|Indentation|Spacing|TrailingComma|LineLength|RemoveLine)\]' || true)

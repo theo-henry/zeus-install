@@ -109,11 +109,11 @@ REAL_NODE="$(command -v node)"
 APP_PID=""
 
 cleanup() {
-  [ -n "$APP_PID" ] && kill "$APP_PID" 2>/dev/null || true
+  { [ -n "$APP_PID" ] && kill "$APP_PID" 2>/dev/null; } || true
   # The vault scenario: its mounted vault and its keychain go before the work folder.
   if declare -F vault_cleanup >/dev/null; then vault_cleanup; fi
   if declare -F integrations_cleanup >/dev/null; then integrations_cleanup; fi
-  [ -n "${MODEL_SERVER_PID:-}" ] && kill "$MODEL_SERVER_PID" 2>/dev/null || true
+  { [ -n "${MODEL_SERVER_PID:-}" ] && kill "$MODEL_SERVER_PID" 2>/dev/null; } || true
   defaults delete "$PREFS_DOMAIN" >/dev/null 2>&1 || true
   # defaults delete can leave the empty settings file of the domain.
   rm -f "$HOME/Library/Preferences/$PREFS_DOMAIN.plist"
@@ -596,7 +596,7 @@ select_tab 1
 
 # Tab names: the project of the chat, until the user renames the tab. The app does not keep them.
 check "a new tab without a project is named Project" 'grep "tab selected: " "$TRACE" | tail -1 | grep -q " Project$"'
-newest_page_loaded >/dev/null && sleep 1 || true
+{ newest_page_loaded >/dev/null && sleep 1; } || true
 act test-pick-project:Solvias
 check "a project picked in the chat names the tab" 'wait_for "tab name: Solvias project=Solvias custom=-" 10'
 act test-rename-open
@@ -765,12 +765,12 @@ check "Close stops its Claude Code and its background shell at once" 'grep -q "s
 # The red close button of the window quits the app: the quit question names the tab with a background shell only,
 # and Quit stops every session, shell, and Claude Code, and the app quits.
 act test-cmd-t
-wait_starts 6 && newest_page_loaded >/dev/null || true
+{ wait_starts 6 && newest_page_loaded >/dev/null; } || true
 act "test-terminal-type:!bg"$'\r'
 check "a tab starts a background shell" 'wait_for_file "$(newest_shell_file)" 10'
 shell_pid="$(cat "$(newest_shell_file)")"
 act test-cmd-t
-wait_starts 7 && newest_page_loaded >/dev/null || true
+{ wait_starts 7 && newest_page_loaded >/dev/null; } || true
 sleep 1
 act test-window-close-button
 check "the red close button asks to quit, for the terminal task of one tab only" 'wait_for "quit asks: [0-9]*=terminal$" 10'
@@ -1329,7 +1329,7 @@ check "Run now runs zeus run for the rule in the workspace" \
 check "the run needs attention: a banner with its summary" 'wait_for "notify: automation banner Sim job health | 2 data jobs failed" 5'
 check "the pages get the run-started and run-ended events" \
   'sleep 1 && automation_event type=automation-run-started automation=a-5170abcd && automation_event type=automation-run-ended state=done'
-automation_run="$(cd "$AUTOMATION_RUNS" && ls -d r-* | sort | tail -1)"
+automation_run="$(find "$AUTOMATION_RUNS" -mindepth 1 -maxdepth 1 -name 'r-*' | sed 's|.*/||' | sort | tail -1)"
 act "test-post:{\"type\":\"automation-open-chat\",\"automation\":\"a-5170abcd\",\"run\":\"$automation_run\"}"
 # The app writes the trace line when it starts the process; the simulated zeus writes zeus-starts only after node
 # starts, which can take seconds on a busy Mac. So wait for the zeus-starts line of that process.
