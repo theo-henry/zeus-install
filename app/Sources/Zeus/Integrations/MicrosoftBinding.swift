@@ -89,7 +89,8 @@ enum MicrosoftBinding {
 
     /// Delegated Graph permissions. `Files.Read.All` is for OneDrive folders (`/me/drive`); `Sites.Read.All` alone does not cover them.
     static let graphScopes = ["User.Read", "Sites.Read.All", "Files.Read.All"]
-    static let requestScopes = ["openid", "offline_access"] + graphScopes.map { "https://graph.microsoft.com/" + $0 }
+    /// `profile` is what makes Entra put the account's `oid` in the identity token.
+    static let requestScopes = ["openid", "profile", "offline_access"] + graphScopes.map { "https://graph.microsoft.com/" + $0 }
     /// The permissions that a token must grant (Entra lists them without the resource prefix).
     static func hasReadScopes(_ granted: [String]) -> Bool {
         let names = Set(granted.map { $0.replacingOccurrences(of: "https://graph.microsoft.com/", with: "").lowercased() })

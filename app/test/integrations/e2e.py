@@ -815,8 +815,8 @@ need("an empty organization signs in to the consultant's own", ended and ended["
 own = ended["connection"]
 calls = microsoft.calls()
 authorize = [c for c in calls if c["path"] == "/authorize"][-1]["body"]
-check("Entra gets the own authority, the client ID, PKCE and the three Graph scopes", authorize["authority"] == "organizations"
-      and authorize["client_id"] == MS_CLIENT and authorize["challenge"] and all(x in authorize["scope"] for x in ("Sites.Read.All", "Files.Read.All", "offline_access")))
+check("Entra gets the own authority, the client ID, PKCE and the three Graph scopes, and profile for the account ID", authorize["authority"] == "organizations"
+      and authorize["client_id"] == MS_CLIENT and authorize["challenge"] and all(x in authorize["scope"].split() for x in ("openid", "profile", "offline_access")) and all(x in authorize["scope"] for x in ("Sites.Read.All", "Files.Read.All")))
 connections = registry()["body"]["connections"]
 mine = next(c for c in connections if c["id"] == own)
 check("the connection is the own organization's with its root site", mine["provider"] == "microsoft"

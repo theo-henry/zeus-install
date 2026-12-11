@@ -133,6 +133,14 @@ def folder_meta(folder):
     return {"id": folder["id"], "name": folder["name"], "webUrl": folder["webUrl"], "folder": {}, "parentReference": {"driveId": folder["drive"]}}
 
 
+def identity(info, form):
+    """The claims of Entra's v2 identity token: `oid` and `name` come only with the `profile` scope, `tid` always."""
+    claims = {"tid": info["tenant"]}
+    if "profile" in (form.get("scope") or [""])[0].split():
+        claims.update({"oid": USERS[info["user"]]["oid"], "name": USERS[info["user"]]["name"]})
+    return claims
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -203,7 +211,7 @@ class Handler(BaseHTTPRequestHandler):
                 access = "access-" + secrets.token_hex(8)
                 STATE.setdefault("access", {})[access] = info
                 return self.reply(200, {"token_type": "Bearer", "scope": scenario["scope"], "expires_in": scenario["tokenExpiresIn"],
-                                        "access_token": access, "id_token": jwt({"tid": info["tenant"], "oid": USERS[info["user"]]["oid"], "name": USERS[info["user"]]["name"]})})
+                                        "access_token": access, "id_token": jwt(identity(info, form))})
             access = "access-" + secrets.token_hex(8)
             STATE["refresh"][refresh] = info
             STATE.setdefault("access", {})[access] = info
@@ -211,7 +219,7 @@ class Handler(BaseHTTPRequestHandler):
         answer = {"token_type": "Bearer", "scope": scenario["scope"], "expires_in": scenario["tokenExpiresIn"], "access_token": access,
                   "refresh_token": refresh}
         if grant == "authorization_code":
-            answer["id_token"] = jwt({"tid": info["tenant"], "oid": user["oid"], "name": user["name"]})
+            answer["id_token"] = jwt(identity(info, form))
         self.reply(200, answer)
 
     def do_GET(self):
