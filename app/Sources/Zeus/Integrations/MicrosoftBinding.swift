@@ -10,7 +10,15 @@ struct MicrosoftResourceRef: Equatable {
     var name: String
     var url: String
 
-    var json: [String: Any] { ["id": id, "name": name, "url": url] }
+    /// A OneDrive folder's path from the root of its drive (decoded, as Graph's `parentReference.path` writes it). Office files can have a
+    /// viewer address as their `webUrl`, so a folder holds a file by this path and its drive, not only by address.
+    var path: String? = nil
+
+    var json: [String: Any] {
+        var result: [String: Any] = ["id": id, "name": name, "url": url]
+        if let path { result["path"] = path }
+        return result
+    }
     /// What the page and `list_connections` see: no address.
     var summary: [String: Any] { ["id": id, "name": name] }
 
@@ -23,7 +31,9 @@ struct MicrosoftResourceRef: Equatable {
     init?(json: Any?) {
         guard let object = json as? [String: Any], let id = object["id"] as? String, let name = object["name"] as? String,
               let url = object["url"] as? String else { return nil }
+        if let raw = object["path"], !(raw is String) { return nil }
         self.init(id: id, name: name, url: url)
+        path = object["path"] as? String
     }
 }
 
@@ -72,6 +82,9 @@ enum MicrosoftBinding {
     /// Empty until Apolix IT has registered Zeus: release builds do not offer Microsoft 365 without it, and debug builds read
     /// `ZEUS_APP_TEST_MICROSOFT_CLIENT_ID`.
     static let builtInClientID = ""
+    /// Apolix's directory (tenant) ID: with it an empty organization field signs in to Apolix. Entra refuses `organizations` for an app
+    /// registered for one directory only (AADSTS50194), and Apolix IT's registration was one directory when it was made.
+    static let builtInTenantID = ""
 
     /// Delegated Graph permissions. `Files.Read.All` is for OneDrive folders (`/me/drive`); `Sites.Read.All` alone does not cover them.
     static let graphScopes = ["User.Read", "Sites.Read.All", "Files.Read.All"]
@@ -108,13 +121,16 @@ enum MicrosoftBinding {
     /// Anything else, a link or a path included, is refused before the browser opens.
     static func authority(organization text: String?) throws -> String {
         let value = (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if value.isEmpty { return defaultAuthority }
+        if value.isEmpty { return builtInTenantID.isEmpty ? defaultAuthority : builtInTenantID }
         let domain = "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$"
         guard value.count <= 253, isGUID(value) || matches(value, domain) else {
             throw IntegrationError("invalid-organization")
         }
         return value
     }
+
+    /// The address of a connection whose account cannot read the root site: the organization's sign-in address, which names no file.
+    static func fallbackAddress(tenant: String) -> String { "https://login.microsoftonline.com/" + tenant }
 
     // MARK: Identity token
 
@@ -153,6 +169,33 @@ enum MicrosoftBinding {
         guard target.path.count >= base.path.count, Array(target.path.prefix(base.path.count)) == base.path else { return false }
         if base.path.isEmpty, let first = target.path.first, managedPaths.contains(first) { return false }
         return true
+    }
+
+    /// The path parts of a Graph `parentReference.path` (`/drives/<id>/root:/A/B`), decoded and in lower case; nil when it has no `root:`
+    /// or has a dot segment.
+    static func parentPath(_ item: [String: Any]) -> [String]? {
+        guard let text = (item["parentReference"] as? [String: Any])?["path"] as? String, let range = text.range(of: "root:") else { return nil }
+        var parts: [String] = []
+        for raw in text[range.upperBound...].split(separator: "/", omittingEmptySubsequences: true) {
+            guard let part = String(raw).removingPercentEncoding?.lowercased(), part != ".", part != "..", !part.contains("\\"), !IntegrationText.hasControl(part) else { return nil }
+            parts.append(part)
+        }
+        return parts
+    }
+
+    /// The most specific shared resource that holds an item of Graph: by its address, or, for a OneDrive folder, by the item's drive
+    /// and the folder's path above it.
+    static func holder(of item: [String: Any], in resources: [MicrosoftResourceRef]) -> MicrosoftResourceRef? {
+        let url = item["webUrl"] as? String
+        let drive = (item["parentReference"] as? [String: Any])?["driveId"] as? String
+        let above = parentPath(item)
+        let found = resources.filter { entry in
+            if let url, contains(scope: entry.url, url: url) { return true }
+            guard let folder = entry.path, let above, let drive, split(itemID: entry.id)?.drive == drive else { return false }
+            let wanted = folder.split(separator: "/").map { $0.lowercased() }
+            return !wanted.isEmpty && above.count >= wanted.count && Array(above.prefix(wanted.count)) == wanted
+        }
+        return found.max { (addressParts($0.url)?.path.count ?? 0) < (addressParts($1.url)?.path.count ?? 0) }
     }
 
     /// The most specific shared resource that holds `url`, or nil.
@@ -331,7 +374,7 @@ enum MicrosoftBinding {
     }
 
     /// The output of `sharepoint_search`: only files of the scope. A hit outside it, or without a drive and an item, is dropped
-    /// (the count goes to the audit by the caller).
+    /// (the count goes to the trace by the caller).
     static func searchOutput(_ answer: [String: Any], request: SearchRequest, scope: Scope, grant: IntegrationGrant) throws
         -> (output: [String: Any], dropped: Int) {
         guard let all = hits(answer) else { throw IntegrationError("provider-error") }
@@ -340,18 +383,26 @@ enum MicrosoftBinding {
         var files: [[String: Any]] = []
         for hit in all {
             let item = hit["resource"] as? [String: Any] ?? [:]
-            guard let url = item["webUrl"] as? String, scope.addresses.contains(where: { contains(scope: $0, url: url) }),
-                  let holder = resource(holding: url, in: shared),
+            guard let url = item["webUrl"] as? String, let owner = MicrosoftBinding.holder(of: item, in: shared),
+                  inScope(item, url: url, scope: scope),
                   let id = item["id"] as? String, let drive = (item["parentReference"] as? [String: Any])?["driveId"] as? String,
                   isItemID(itemID(drive: drive, item: id)), (item["folder"] == nil)
             else { dropped += 1; continue }
             let name = IntegrationText.cut(IntegrationText.clean(item["name"] as? String ?? ""), 300).0
-            files.append(["id": itemID(drive: drive, item: id), "name": name, "site": holder.name,
+            files.append(["id": itemID(drive: drive, item: id), "name": name, "site": owner.name,
                           "updated": item["lastModifiedDateTime"] as? String ?? "",
                           "snippet": IntegrationText.cut(stripTags(hit["summary"] as? String ?? ""), 300).0, "url": url])
         }
         let shown = Array(files.prefix(request.maxResults))
         return (["untrusted": untrusted, "files": shown], dropped)
+    }
+
+    /// A hit lies in what the search covered: the one shared place or link that it named, or any shared place.
+    private static func inScope(_ item: [String: Any], url: String, scope: Scope) -> Bool {
+        switch scope {
+        case let .resources(list): return holder(of: item, in: list) != nil
+        case let .address(address, _): return contains(scope: address, url: url)
+        }
     }
 
     // MARK: Files
@@ -368,7 +419,7 @@ enum MicrosoftBinding {
     /// item must be the one asked for and in the drive asked for.
     static func checkedItem(_ item: [String: Any], drive: String, id: String, grant: IntegrationGrant) throws -> (url: String, name: String, size: Int) {
         guard let url = item["webUrl"] as? String, let name = item["name"] as? String else { throw IntegrationError("provider-error") }
-        guard resource(holding: url, in: grant.sharepointSites + grant.oneDriveFolders) != nil else { throw IntegrationError("out-of-grant") }
+        guard holder(of: item, in: grant.sharepointSites + grant.oneDriveFolders) != nil else { throw IntegrationError("out-of-grant") }
         guard item["id"] as? String == id, (item["parentReference"] as? [String: Any])?["driveId"] as? String == drive else {
             throw IntegrationError("provider-boundary-violation")
         }
@@ -397,7 +448,9 @@ enum MicrosoftBinding {
         guard let object = value as? [String: Any], object["folder"] != nil, let id = object["id"] as? String,
               let drive = (object["parentReference"] as? [String: Any])?["driveId"] as? String,
               let url = object["webUrl"] as? String, addressParts(url) != nil, isItemID(itemID(drive: drive, item: id)) else { return nil }
-        return MicrosoftResourceRef(id: itemID(drive: drive, item: id), name: IntegrationText.clean(path), url: IntegrationOAuth.trimmed(url))
+        var ref = MicrosoftResourceRef(id: itemID(drive: drive, item: id), name: IntegrationText.clean(path), url: IntegrationOAuth.trimmed(url))
+        ref.path = path
+        return ref
     }
 
     /// The name that shows a site or folder: the plain name, or the name with its address when another entry of the list reads the same.

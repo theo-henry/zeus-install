@@ -252,7 +252,7 @@ A small native macOS app (Swift, AppKit, and SwiftUI) that starts Zeus without T
   [docs/automations.md](../docs/automations.md) is the contract with Zeus Editor and Zeus: the files, `zeus run`, its exit codes, and the page messages and events.
 - **Integrations.** Settings > Integrations of Zeus Editor connects the apps that a chat can read, shared per client project: Jira Cloud and Confluence, and Microsoft 365 (SharePoint and OneDrive, off in release builds until its live check), read only (`Sources/Zeus/Integrations`).
   A broker in the app serves a Unix socket in `~/Library/Application Support/Zeus/Integrations`; each Standard tab gets its path, and the MCP adapter of the tab's Claude Code asks the broker for each read.
-  The broker authenticates each caller by its place in the process tree, asks zeus for the chat's project and policy for each call, checks the project grant, calls Atlassian, and returns a bounded excerpt with its source URL.
+  The broker authenticates each caller by its place in the process tree, asks zeus for the chat's project and policy for each call, checks the project grant, calls the provider (Atlassian, or Microsoft Graph), and returns a bounded excerpt with its source URL.
   The sign-in (OAuth with PKCE, in the system browser) keeps its refresh token in the login keychain; the connections and their grants are in `registry.json`, signed with a key in the keychain.
   Each access increase needs a native sheet of the app, so a page alone can never grant access.
   EU tabs and automation runs never get integrations.

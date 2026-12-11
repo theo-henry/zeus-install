@@ -438,6 +438,11 @@ final class IntegrationCenter {
         }
         let wantedSpaces = spaceIDs
         withConnection(message, page: page, requestId: requestId, broker: broker) { connection in
+            // Jira projects and Confluence spaces belong to an Atlassian connection; the call would use its provider's token.
+            guard connection.provider != MicrosoftBinding.providerID else {
+                self.result(page, requestId, .failure(.invalidField("jiraProjects")))
+                return
+            }
             let current = connection.grants.first { $0.project == project }
             let jiraChange = IntegrationGrants.change(current: current, to: ids)
             let spaceChange = wantedSpaces.map { IntegrationGrants.changeSpaces(current: current, to: $0) } ?? .none
@@ -990,10 +995,10 @@ final class IntegrationCenter {
                 return true
             }
             parent.endSheet(sheet.window, returnCode: NSApplication.ModalResponse(rawValue: 1000 + index))
-        // Return on the open sheet: the button that has Return as its key equivalent takes it. A test app cannot take
-        // the focus from the app in front, so the test presses that button as AppKit does for the key.
         case "test-integration-sheet-text":
             sheetField?.stringValue = argument
+        // Return on the open sheet: the button that has Return as its key equivalent takes it. A test app cannot take
+        // the focus from the app in front, so the test presses that button as AppKit does for the key.
         case "test-integration-sheet-key":
             guard let sheet else {
                 Trace.log("integrations: test sheet none")

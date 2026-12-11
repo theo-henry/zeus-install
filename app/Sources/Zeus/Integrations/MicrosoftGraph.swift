@@ -161,12 +161,12 @@ final class MicrosoftGraphClient {
 
     /// The pages of a list: each page's `value`, following `@odata.nextLink` up to `limit` items.
     /// `more` is true when Graph has pages that were not read.
-    func list(_ path: String, token: String, limit: Int, cancel: HTTPCancel? = nil) throws -> (items: [Any], more: Bool) {
+    func list(_ path: String, token: String, limit: Int, meaning: Meaning = Meaning(), cancel: HTTPCancel? = nil) throws -> (items: [Any], more: Bool) {
         var items: [Any] = []
         var next: String? = path
         var pages = 0
         while let link = next {
-            let page = try get(link, token: token, cancel: cancel)
+            let page = try get(link, token: token, meaning: meaning, cancel: cancel)
             guard let values = page["value"] as? [Any] else { throw IntegrationError("provider-error") }
             items += values
             next = (page["@odata.nextLink"] as? String).flatMap { $0.isEmpty ? nil : $0 }
@@ -193,11 +193,25 @@ final class MicrosoftGraphClient {
         return (id, name, (user["mail"] as? String ?? user["userPrincipalName"] as? String).map(IntegrationText.clean))
     }
 
-    /// The root SharePoint site of the organization: its address names the organization's SharePoint host.
-    func rootSite(token: String, cancel: HTTPCancel? = nil) throws -> (url: String, name: String) {
-        let site = try get("/sites/root?$select=id,displayName,webUrl", token: token, cancel: cancel)
-        guard let url = site["webUrl"] as? String, MicrosoftBinding.addressParts(url) != nil else { throw IntegrationError("provider-changed") }
-        return (IntegrationOAuth.trimmed(url), IntegrationText.clean(site["displayName"] as? String ?? ""))
+    /// The root SharePoint site of the organization, when the account may read it: a guest of a client's organization often may not,
+    /// so nothing depends on it and a refusal is nil.
+    func rootSite(token: String, cancel: HTTPCancel? = nil) throws -> (url: String, name: String)? {
+        let none = Meaning(forbidden: IntegrationError("no-drive"), notFound: IntegrationError("no-drive"), badRequest: IntegrationError("no-drive"))
+        do {
+            let site = try get("/sites/root?$select=id,displayName,webUrl", token: token, meaning: none, cancel: cancel)
+            guard let url = site["webUrl"] as? String, MicrosoftBinding.addressParts(url) != nil else { return nil }
+            return (IntegrationOAuth.trimmed(url), IntegrationText.clean(site["displayName"] as? String ?? ""))
+        } catch let error as IntegrationError where error.code == "no-drive" { return nil }
+    }
+
+    /// The organization's display name, when the account may read it (a guest may not).
+    func organizationName(token: String, cancel: HTTPCancel? = nil) throws -> String? {
+        let none = Meaning(forbidden: IntegrationError("no-drive"), notFound: IntegrationError("no-drive"), badRequest: IntegrationError("no-drive"))
+        do {
+            let answer = try get("/organization?$select=displayName", token: token, meaning: none, cancel: cancel)
+            let name = ((answer["value"] as? [Any])?.first as? [String: Any])?["displayName"] as? String
+            return name.map(IntegrationText.clean).flatMap { $0.isEmpty ? nil : $0 }
+        } catch let error as IntegrationError where error.code == "no-drive" { return nil }
     }
 
     /// The SharePoint sites that the account can see, at most 500.
@@ -213,7 +227,12 @@ final class MicrosoftGraphClient {
     /// The folders of the account's own OneDrive: the folders at the root and the folders directly below them, at most 500.
     func folders(token: String, cancel: HTTPCancel? = nil) throws -> (folders: [MicrosoftResourceRef], truncated: Bool) {
         let select = "$select=id,name,webUrl,folder,parentReference&$top=200"
-        let (top, topMore) = try list("/me/drive/root/children?" + select, token: token, limit: 500, cancel: cancel)
+        // A guest in a client's organization usually has no OneDrive there: that is an empty list (`no-drive`), not a failure of the connection.
+        let noDrive = Meaning(forbidden: IntegrationError("no-drive"), notFound: IntegrationError("no-drive"), badRequest: IntegrationError("no-drive"))
+        let (top, topMore): ([Any], Bool)
+        do { (top, topMore) = try list("/me/drive/root/children?" + select, token: token, limit: 500, meaning: noDrive, cancel: cancel) } catch let error as IntegrationError where error.code == "no-drive" {
+            return ([], false)
+        }
         var result: [MicrosoftResourceRef] = []
         var truncated = topMore
         var roots: [(ref: MicrosoftResourceRef, name: String)] = []
@@ -242,16 +261,19 @@ final class MicrosoftGraphClient {
     }
 
     /// The metadata of one file or folder (never its content).
+    /// A 403 or 404 on one file is that file's refusal, not the administrator's: it must not become the connection's state.
+    private static let fileMeaning = Meaning(forbidden: IntegrationError("file-not-found"), notFound: IntegrationError("file-not-found"))
+
     func item(drive: String, id: String, token: String, cancel: HTTPCancel? = nil) throws -> [String: Any] {
         try get("/drives/\(Self.escaped(drive))/items/\(Self.escaped(id))?$select=id,name,webUrl,size,file,folder,parentReference,lastModifiedDateTime",
-                token: token, cancel: cancel)
+                token: token, meaning: Self.fileMeaning, cancel: cancel)
     }
 
     /// The metadata of the item at a web address (Graph's sharing API: `u!` and the address in base64url).
     func item(webURL: String, token: String, cancel: HTTPCancel? = nil) throws -> [String: Any] {
         let encoded = "u!" + Base64URL.encode(Data(webURL.utf8))
         return try get("/shares/\(Self.escaped(encoded))/driveItem?$select=id,name,webUrl,size,file,folder,parentReference,lastModifiedDateTime",
-                       token: token, cancel: cancel)
+                       token: token, meaning: Self.fileMeaning, cancel: cancel)
     }
 
     func search(_ body: [String: Any], token: String, cancel: HTTPCancel? = nil) throws -> [String: Any] {

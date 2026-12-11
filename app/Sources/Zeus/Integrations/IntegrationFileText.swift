@@ -32,6 +32,8 @@ enum FileText {
         let finished = DispatchSemaphore(value: 0)
         process.terminationHandler = { _ in finished.signal() }
         do { try process.run() } catch { throw IntegrationError("file-unreadable") }
+        // A child that ends before it reads everything must give an error on the write, never SIGPIPE (which would end the whole app).
+        _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         // The PDF goes in and the text comes out on their own threads, so that a child that stops reading or writing cannot block us.
         DispatchQueue.global().async {
             try? input.fileHandleForWriting.write(contentsOf: data)

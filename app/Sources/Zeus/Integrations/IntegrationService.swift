@@ -43,7 +43,7 @@ extension IntegrationBroker {
                 progress(event(attempt, phase: "done", connection: connection, notice: notice))
                 audit.record(op: op, connection: connection, outcome: "ok", ms: Int(Date().timeIntervalSince(started) * 1000))
             } catch {
-                let failure = (error as? IntegrationError) ?? IntegrationError("provider-error")
+                let failure = ((error as? IntegrationError) ?? IntegrationError("provider-error")).forProvider(provider)
                 if attempt.cancelled {
                     if attempt.phase != "cancelled" {
                         attempt.phase = "cancelled"
@@ -264,7 +264,9 @@ extension IntegrationBroker {
         }
         let graph = self.graph
         let me = try graphCall { try graph.me(token: tokens.access) }
+        // Only `me` is required: a guest of a client's organization often can read neither the organization nor its root site.
         let root = try graphCall { try graph.rootSite(token: tokens.access) }
+        let organizationName = try graphCall { try graph.organizationName(token: tokens.access) }
         if let reconnect {
             guard accountID == reconnect.accountID, tenant == reconnect.cloudID else { throw IntegrationError("different-account") }
         }
@@ -278,10 +280,13 @@ extension IntegrationBroker {
         let secret = ConnectionSecret(connection: connectionID, provider: attempt.provider, issuer: issuer, resource: resource,
                                       clientID: endpoints.clientID, accountID: accountID, cloudID: tenant, refreshToken: refresh,
                                       savedAt: IntegrationTime.string())
-        let host = MicrosoftBinding.addressParts(root.url)?.host ?? tenant
-        let organizationName = root.name.isEmpty ? host : root.name
+        // The connection's name: the organization's own name, else what the person typed, else its SharePoint host, else its ID.
+        let typed = (organization ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let label = IntegrationText.clean(organizationName ?? (typed.isEmpty ? nil : typed)
+            ?? root.flatMap { MicrosoftBinding.addressParts($0.url)?.host } ?? tenant)
+        let siteURL = root?.url ?? MicrosoftBinding.fallbackAddress(tenant: tenant)
         let hadSecret = (try? keys.readSecret(connectionID)) ?? nil
-        try keys.writeSecret(secret, siteName: organizationName)
+        try keys.writeSecret(secret, siteName: label)
         do {
             try modify { body in
                 if attempt.cancelled { throw IntegrationError("cancelled") }
@@ -292,16 +297,16 @@ extension IntegrationBroker {
                 } else {
                     if reconnect != nil { throw IntegrationError("unknown-connection") }
                     body.connections.append(IntegrationConnection(
-                        id: connectionID, provider: attempt.provider, displayName: "\(organizationName) SharePoint", issuer: issuer,
+                        id: connectionID, provider: attempt.provider, displayName: "\(label) SharePoint", issuer: issuer,
                         resource: resource, accountID: accountID, accountName: me.name, accountEmail: me.mail, cloudID: tenant,
-                        siteURL: root.url, siteName: organizationName, grantedScopes: granted, createdAt: IntegrationTime.string()))
+                        siteURL: siteURL, siteName: label, grantedScopes: granted, createdAt: IntegrationTime.string()))
                 }
             }
         } catch {
             queue.sync {
                 let (state, now) = registry.read()
                 let gone = state == .ok && now?.connection(connectionID) == nil
-                if let hadSecret, !gone { try? keys.writeSecret(hadSecret, siteName: organizationName) } else { try? keys.deleteSecret(connectionID) }
+                if let hadSecret, !gone { try? keys.writeSecret(hadSecret, siteName: label) } else { try? keys.deleteSecret(connectionID) }
             }
             throw error
         }
@@ -373,9 +378,7 @@ extension IntegrationBroker {
             let graph = self.graph
             try connections.withGraph(connection, graph: graph) { token in
                 let me = try graph.me(token: token)
-                let root = try graph.rootSite(token: token)
-                guard me.id == connection.accountID, MicrosoftBinding.addressParts(root.url)?.host
-                        == MicrosoftBinding.addressParts(connection.siteURL)?.host else { throw IntegrationError("needs-sign-in") }
+                guard me.id == connection.accountID else { throw IntegrationError("needs-sign-in") }
             }
             connections.setState(connection.id, "ready", checked: true)
         } catch let error as IntegrationError {
@@ -394,6 +397,7 @@ extension IntegrationBroker {
             let result = try connections.withGraph(connection, graph: graph) { token in
                 (try graph.sites(token: token), try graph.folders(token: token))
             }
+            // `folders` answers an empty list when the account has no OneDrive here; that never changes the connection's state.
             connections.setState(connection.id, "ready", checked: true)
             return (result.0.sites, result.0.truncated, result.1.folders, result.1.truncated)
         } catch let error as IntegrationError {

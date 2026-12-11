@@ -29,6 +29,9 @@ SCENARIO_DEFAULTS = {
     "leak": False,           # search answers also hold a file outside the asked addresses
     "redirectOffHost": False,  # content redirects to a host that is not Microsoft's
     "bigFile": False,        # the file metadata says 30 MB
+    "guest": False,          # the account is a guest of the client's organization: no root site, organization or OneDrive
+    "forbiddenItem": False,  # the metadata of Notes.txt answers 403
+    "throttle": False,       # the next Graph call answers 429
 }
 
 OWN = "11111111-1111-4111-8111-111111111111"
@@ -87,7 +90,12 @@ def build(tenant):
         {"drive": "b!finance", "id": "ITEM9", "name": "Budget.xlsx", "kind": "xlsx", "text": "Budget invoice totals",
          "webUrl": web(tenant, "sites", "Finance", "Shared Documents", "Budget.xlsx")},
         {"drive": "b!me", "id": "ITEM5", "name": "Acme brief.txt", "kind": "txt", "text": "Acme brief: invoice contacts.",
-         "webUrl": "https://own-my.sharepoint.test/personal/a_own_example/Documents/Clients/Acme/Acme%20brief.txt"},
+         "webUrl": "https://own-my.sharepoint.test/personal/a_own_example/Documents/Clients/Acme/Acme%20brief.txt",
+         "dir": "/Clients/Acme"},
+        # An Office file of OneDrive: Graph can give its viewer page as the web address, so only its drive and path place it in a folder.
+        {"drive": "b!me", "id": "ITEM6", "name": "Acme deck.docx", "kind": "docx", "text": "Acme deck: invoice milestones.",
+         "webUrl": "https://own-my.sharepoint.test/personal/a_own_example/_layouts/15/Doc.aspx?sourcedoc=%7BABC%7D&file=Acme%20deck.docx&action=default",
+         "dir": "/Clients/Acme", "home": "https://own-my.sharepoint.test/personal/a_own_example/Documents/Clients/Acme/Acme%20deck.docx"},
     ]
     folders = [
         {"drive": "b!me", "id": "F1", "name": "Clients", "parent": None, "webUrl": "https://own-my.sharepoint.test/personal/a_own_example/Documents/Clients"},
@@ -111,7 +119,8 @@ def jwt(claims):
 
 def meta(file, tenant):
     item = {"id": file["id"], "name": file["name"], "webUrl": file["webUrl"], "size": 30 * 1024 * 1024 if STATE["scenario"]["bigFile"] else len(file["text"]),
-            "file": {}, "parentReference": {"driveId": file["drive"]}, "lastModifiedDateTime": "2026-12-01T10:00:00Z"}
+            "file": {}, "parentReference": {"driveId": file["drive"], "path": "/drives/%s/root:%s" % (file["drive"], file.get("dir", "/Shared Documents"))},
+            "lastModifiedDateTime": "2026-12-01T10:00:00Z"}
     return item
 
 
@@ -155,8 +164,11 @@ class Handler(BaseHTTPRequestHandler):
                 STATE.update(scenario=dict(SCENARIO_DEFAULTS), calls=[], codes={}, refresh={}, downloads={})
             return self.reply(200, {})
         if url.path == "/_standin/scenario":
+            change = json.loads(raw or b"{}")
             with LOCK:
-                STATE["scenario"].update(json.loads(raw or b"{}"))
+                if change.pop("dropTokens", False):
+                    STATE["access"] = {}
+                STATE["scenario"].update(change)
             return self.reply(200, {})
         m = re.match(r"^/login/([^/]+)/oauth2/v2\.0/token$", url.path)
         if m:
@@ -242,11 +254,21 @@ class Handler(BaseHTTPRequestHandler):
 
     def graph(self, path, query):
         info = self.session()
-        self.record("GET", path)
+        self.record("GET", path + ("?format=pdf" if query.get("format") == ["pdf"] else ""))
         if info is None:
             return self.reply(401, {"error": {"code": "InvalidAuthenticationToken"}})
         tenant = info["tenant"]
         sites, files, folders = build(tenant)
+        with LOCK:
+            throttled = STATE["scenario"]["throttle"]
+            STATE["scenario"]["throttle"] = False
+        if throttled:
+            return self.reply(429, {"error": {"code": "activityLimitReached"}}, headers={"Retry-After": "7"})
+        guest = STATE["scenario"]["guest"] and tenant == CLIENT
+        if guest and (path in ("/sites/root", "/organization") or path.startswith("/me/drive")):
+            return self.reply(403, {"error": {"code": "accessDenied"}})
+        if path == "/organization":
+            return self.reply(200, {"value": [{"displayName": "Apolix Test Organization" if tenant == OWN else "Client Test Organization"}]})
         if path == "/me":
             user = USERS[info["user"]]
             return self.reply(200, {"id": user["oid"], "displayName": user["name"], "mail": user["mail"]})
@@ -262,6 +284,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, {"value": [folder_meta(f) for f in folders if f["drive"] == drive and f["parent"] == item]})
         m = re.match(r"^/drives/([^/]+)/items/([^/]+)$", path)
         if m:
+            if STATE["scenario"]["forbiddenItem"] and unquote(m.group(2)) == "ITEM2":
+                return self.reply(403, {"error": {"code": "accessDenied"}})
             found = self.find(files, folders, unquote(m.group(1)), unquote(m.group(2)))
             return self.reply(200, found) if found else self.reply(404, {"error": {"code": "itemNotFound"}})
         m = re.match(r"^/drives/([^/]+)/items/([^/]+)/content$", path)
@@ -308,12 +332,18 @@ class Handler(BaseHTTPRequestHandler):
         self.record("POST", "/search/query", {"query": query, "entityTypes": body["requests"][0]["entityTypes"]})
         if info is None:
             return self.reply(401, {"error": {"code": "InvalidAuthenticationToken"}})
+        with LOCK:
+            throttled = STATE["scenario"]["throttle"]
+            STATE["scenario"]["throttle"] = False
+        if throttled:
+            return self.reply(429, {"error": {"code": "activityLimitReached"}}, headers={"Retry-After": "7"})
         _, files, _ = build(info["tenant"])
         addresses = [unquote(a) for a in re.findall(r'path:"((?:[^"\\]|\\.)*)"', query)]
         words = [w.lower() for w in re.findall(r'(?<![:\w])"((?:[^"\\]|\\.)*)"', re.sub(r'path:"(?:[^"\\]|\\.)*"', "", query))]
         hits = []
         for file in files:
-            inside = any(file["webUrl"].lower().startswith(a.lower() + "/") or file["webUrl"].lower() == a.lower() for a in addresses)
+            home = file.get("home", file["webUrl"])
+            inside = any(home.lower().startswith(a.lower() + "/") or home.lower() == a.lower() for a in addresses)
             leaked = STATE["scenario"]["leak"] and file["drive"] == "b!finance"
             if not (inside or leaked):
                 continue

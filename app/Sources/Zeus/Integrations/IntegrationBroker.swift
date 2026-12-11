@@ -581,7 +581,7 @@ final class IntegrationBroker {
         if connection.paused { return (.failure(IntegrationError("connection-paused")), project, connectionID) }
         let runtimeState = connections.state(connection, connecting: false).state
         if ["needs-sign-in", "provider-changed", "approval-needed"].contains(runtimeState) {
-            return (.failure(IntegrationError(runtimeState)), project, connectionID)
+            return (.failure(IntegrationError(runtimeState).forProvider(connection.provider)), project, connectionID)
         }
         // 8: the capability of the tool.
         guard let capability = AtlassianBinding.tools[tool] ?? MicrosoftBinding.tools[tool], capabilities[capability] ?? 0 >= 1,

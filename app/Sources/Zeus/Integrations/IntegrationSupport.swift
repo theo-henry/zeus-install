@@ -167,6 +167,8 @@ struct IntegrationError: Error, Equatable {
         case "provider-error": return "Microsoft gave an error."
         case "provider-boundary-violation": return "Zeus stopped a Microsoft result that was outside the shared sites and folders."
         case "policy-changed": return "Access changed while Zeus read SharePoint. Zeus returned nothing."
+        case "no-offline-access": return "Microsoft did not allow Zeus to stay signed in."
+        case "reconnect-needed": return "Zeus needs one Reconnect in Settings > Integrations before it can read SharePoint."
         case "project-replaced": return "This project was renamed or made again. Share SharePoint with it again."
         default: return message(for: code)
         }

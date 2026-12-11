@@ -1142,6 +1142,25 @@ do {
     let long = MicrosoftBinding.fileOutput(url: delivery.url, text: String(repeating: "x", count: 20000))
     check("the text of a file is cut to 12000 characters", (long["text"] as? String)?.count ?? 0 <= 12000)
 
+
+    // OneDrive folders hold a file by drive and path: an Office file's web address can be a viewer page
+    var acmePath = acme
+    acmePath.path = "Clients/Acme"
+    func officeItem(drive: String = "b!me", path: String = "/drives/b!me/root:/Clients/Acme/2026") -> [String: Any] {
+        ["id": "I9", "name": "Deck.docx", "size": 10, "webUrl": "https://own-my.sharepoint.test/personal/a/_layouts/15/Doc.aspx?sourcedoc=%7BX%7D",
+         "parentReference": ["driveId": drive, "path": path]]
+    }
+    let folderGrant = IntegrationGrant(project: "acme", instance: "p-1", jiraProjects: [], oneDriveFolders: [acmePath], grantedAt: "x")
+    check("a viewer-page Office file below a shared folder is inside it", MicrosoftBinding.holder(of: officeItem(), in: [acmePath])?.id == "b!me:F2"
+          && (try? MicrosoftBinding.checkedItem(officeItem(), drive: "b!me", id: "I9", grant: folderGrant))?.name == "Deck.docx")
+    check("the same file in a sibling folder, another drive, or with a dot segment is not", MicrosoftBinding.holder(of: officeItem(path: "/drives/b!me/root:/Clients/Other"), in: [acmePath]) == nil
+          && MicrosoftBinding.holder(of: officeItem(drive: "b!other"), in: [acmePath]) == nil
+          && MicrosoftBinding.holder(of: officeItem(path: "/drives/b!me/root:/Clients/Acme/../Other"), in: [acmePath]) == nil)
+    check("a folder's path survives a round trip and an old grant has none", IntegrationGrant(json: folderGrant.json) == folderGrant && MicrosoftResourceRef(json: acme.json)?.path == nil)
+    check("a cached token of one provider is never used for the other", throwsCode("unknown-connection") {
+        _ = try ConnectionRuntimes(http: RotatingTokenHTTP(), secrets: MemoryIntegrationKeys(), resource: resource, pin: pin).graphToken(connection())
+    })
+
     // Sign-in answers
     check("a consent refusal of the administrator is approval-needed", throwsCode("approval-needed") {
         _ = try MicrosoftOAuth.code(from: ["state": "s", "error": "access_denied", "error_description": "AADSTS65001: The user or administrator has not consented"], state: "s")
@@ -1156,6 +1175,30 @@ do {
           && !MicrosoftEndpoints.release(clientID: "x").allowsDownload(URL(string: "http://own.sharepoint.com/x")))
     check("release builds keep Microsoft off until its check passed", !IntegrationProviders.microsoftOffered(testProviders: [])
           && IntegrationProviders.microsoftOffered(testProviders: ["microsoft"]))
+}
+
+
+// Intent: a hostile or broken PDF can hang, flood or crash only the child process, never the app (ZEI-24, file text).
+print("pdf text child")
+do {
+    func script(_ name: String, _ body: String) -> (path: String, arguments: [String]) {
+        let path = work + "/" + name + ".sh"
+        try? body.write(toFile: path, atomically: true, encoding: .utf8)
+        return ("/bin/sh", [path])
+    }
+    let big = Data(repeating: 0x25, count: 5_000_000)
+    check("the text that the child writes is the text of the file", (try? FileText.pdf(Data("x".utf8), command: script("ok", "cat >/dev/null; echo hello"))) == "hello\n")
+    check("a child that does not end is stopped by the time limit", throwsCode("file-unreadable") {
+        _ = try FileText.pdf(Data("x".utf8), command: script("hang", "exec sleep 30"), timeLimit: 1)
+    })
+    check("a child that writes more than the limit is refused", throwsCode("file-unreadable") {
+        _ = try FileText.pdf(Data("x".utf8), command: script("flood", "cat >/dev/null; yes"), outputLimit: 1000)
+    })
+    check("a child that fails is file-unreadable", throwsCode("file-unreadable") {
+        _ = try FileText.pdf(Data("x".utf8), command: script("fail", "cat >/dev/null; exit 3"))
+    })
+    check("a child that ends without reading a large file does not end this process", (try? FileText.pdf(big, command: script("deaf", "exit 0"))) == "")
+    check("no child program is file-unreadable", throwsCode("file-unreadable") { _ = try FileText.pdf(Data(), command: nil) })
 }
 
 // MARK: Release gate

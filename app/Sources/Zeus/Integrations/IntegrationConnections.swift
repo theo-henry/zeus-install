@@ -259,6 +259,8 @@ final class ConnectionRuntimes {
     /// An access token with at least 60 seconds left: from memory, else a refresh with the Keychain refresh token.
     /// A refreshed refresh token goes into the Keychain before the new access token is used.
     func accessToken(_ connection: IntegrationConnection, forceRefresh: Bool = false) throws -> (AtlassianMCPClient, String) {
+        // A cached Graph token must never reach Atlassian's server, nor an Atlassian token Graph.
+        guard connection.provider != MicrosoftBinding.providerID else { throw IntegrationError("unknown-connection") }
         let runtime = self.runtime(connection.id)
         runtime.refreshLock.lock()
         defer { runtime.refreshLock.unlock() }
@@ -300,6 +302,7 @@ final class ConnectionRuntimes {
     /// The Microsoft form of `accessToken`: Entra has no discovery here and no resource parameter, and the organization is the
     /// connection's `cloudID` (the `tid` of its sign-in).
     func graphToken(_ connection: IntegrationConnection, forceRefresh: Bool = false) throws -> String {
+        guard connection.provider == MicrosoftBinding.providerID else { throw IntegrationError("unknown-connection") }
         let runtime = self.runtime(connection.id)
         runtime.refreshLock.lock()
         defer { runtime.refreshLock.unlock() }
@@ -344,6 +347,7 @@ final class ConnectionRuntimes {
     /// Runs `body` with an access token. HTTP 401 refreshes once; a second 401 is `needs-sign-in`. Before the first call
     /// with a token, the tool-shape check runs; a failed check is `provider-changed` and calls nothing.
     func withAccess<T>(_ connection: IntegrationConnection, confluence: Bool = false, _ body: (AtlassianMCPClient, String) throws -> T) throws -> T {
+        guard connection.provider != MicrosoftBinding.providerID else { throw IntegrationError("unknown-connection") }
         var refreshed = false
         while true {
             let (client, token) = try accessToken(connection, forceRefresh: refreshed)

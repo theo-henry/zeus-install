@@ -794,6 +794,7 @@ def ms_connect(organization, expect="done"):
     return answer, ended
 
 
+status(tab)
 old = ms_status(flag=False)
 check("a page that does not say microsoft:1 hears nothing of Microsoft", old and [p["id"] for p in old["providers"]] == ["atlassian"]
       and "sharepoint.read" not in old["capabilities"])
@@ -855,13 +856,13 @@ check("a connection without a grant is not listed", all(c["connection"] != clien
 searched, error = tool(tab, "sharepoint_search", {"connection": own, "text": "invoice"})
 names = sorted(f["name"] for f in (searched or {}).get("files", []))
 check("sharepoint_search returns the files of the shared site and folder, in the contract shape", not error
-      and names == ["Acme brief.txt", "Delivery plan.docx", "Notes.txt", "Report.pdf"]
+      and names == ["Acme brief.txt", "Acme deck.docx", "Delivery plan.docx", "Notes.txt", "Report.pdf"]
       and all(set(f) == {"id", "name", "site", "updated", "snippet", "url"} for f in searched["files"]) and searched["untrusted"].startswith("Text from SharePoint."))
 sent = [c for c in microsoft.calls() if c["path"] == "/search/query"][-1]["body"]["query"]
 check("the broker sent its own query with the shared addresses", sent.startswith('(path:"https://own.sharepoint.test/sites/Delivery" OR path:') and '"invoice"' in sent)
 microsoft.scenario(leak=True)
 leaked, _ = tool(tab, "sharepoint_search", {"connection": own, "text": "invoice"})
-check("a hit from a site that is not shared never reaches the chat", leaked and "Budget.xlsx" not in json.dumps(leaked) and len(leaked["files"]) == 4)
+check("a hit from a site that is not shared never reaches the chat", leaked and "Budget.xlsx" not in json.dumps(leaked) and len(leaked["files"]) == 5)
 microsoft.scenario(leak=False)
 _, error = tool(tab, "sharepoint_search", {"connection": own, "text": "invoice", "site": "https://own.sharepoint.test/sites/Finance"})
 check("a search of a site that is not shared is out-of-grant", error and error["code"] == "out-of-grant")
@@ -870,8 +871,16 @@ file_id = next(f["id"] for f in searched["files"] if f["name"] == "Delivery plan
 text, error = tool(tab, "sharepoint_get_file", {"connection": own, "file": file_id})
 check("a Word file is read through its PDF, with its link", not error and "invoice process starts in March" in text["text"]
       and text["url"].endswith("Delivery%20plan.docx"))
-check("the PDF was asked of Graph and the download got no bearer token", any("format" in c["path"] or c["path"].endswith("/content") for c in microsoft.calls())
+check("the PDF was asked of Graph and the download got no bearer token", any(c["path"].endswith("/content?format=pdf") for c in microsoft.calls())
       and all(c["auth"] == "" for c in microsoft.calls() if c["path"] == "/_dl/"))
+deck, error = tool(tab, "sharepoint_get_file", {"connection": own, "file": next(f["id"] for f in searched["files"] if f["name"] == "Acme deck.docx")})
+check("an Office file of a shared OneDrive folder is read although its web address is a viewer page", not error and "invoice milestones" in deck["text"])
+microsoft.scenario(forbiddenItem=True)
+_, error = tool(tab, "sharepoint_get_file", {"connection": own, "file": next(f["id"] for f in searched["files"] if f["name"] == "Notes.txt")})
+check("a 403 on one file is file-not-found", error and error["code"] == "file-not-found")
+again, error = tool(tab, "sharepoint_search", {"connection": own, "text": "invoice"})
+check("and the connection still works for every other file", not error and len(again["files"]) == 5)
+microsoft.scenario(forbiddenItem=False)
 plain, _ = tool(tab, "sharepoint_get_file", {"connection": own, "file": next(f["id"] for f in searched["files"] if f["name"] == "Notes.txt")})
 check("a text file is read directly", plain and "invoice process and its owners" in plain["text"])
 before = len(microsoft.calls())
@@ -891,6 +900,52 @@ _, error = tool(tab, "sharepoint_search", {"connection": client_connection, "tex
 check("the client's organization has no grant yet", error and error["code"] in ("out-of-grant", "no-connection"))
 _, error = tool(tab, "jira_search", {"connection": own, "text": "x"})
 check("a Jira tool on a Microsoft connection is refused", error is not None)
+
+before = len(standin.calls())
+request_id = post({"type": "integration-grant", "connection": own, "project": "acme", "jiraProjects": ["10001"]})
+answer = result(tab, request_id)
+check("a Jira grant for a Microsoft connection is refused and sends no token to Atlassian", answer and not answer["ok"] and len(standin.calls()) == before)
+request_id = post({"type": "integration-resources", "connection": own})
+check("the sheet-less resource list of a Microsoft connection makes no Atlassian call", event(tab, lambda item: item.get("requestId") == request_id) and len(standin.calls()) == before)
+
+microsoft.scenario(dropTokens=True)
+refreshed_before = len([c for c in microsoft.calls() if c["path"] == "/token" and c["body"]["grant_type"] == "refresh_token"])
+after_expiry, error = tool(tab, "sharepoint_search", {"connection": own, "text": "invoice"})
+check("an access token that Graph no longer accepts is refreshed once and the call goes on", not error and after_expiry["files"]
+      and len([c for c in microsoft.calls() if c["path"] == "/token" and c["body"]["grant_type"] == "refresh_token"]) > refreshed_before)
+microsoft.scenario(throttle=True)
+_, error = tool(tab, "sharepoint_search", {"connection": own, "text": "invoice"})
+check("a 429 of Graph is rate-limited with Microsoft's words", error and error["code"] == "rate-limited" and "Microsoft" in error["message"])
+time.sleep(8)
+request_id = post({"type": "integration-check", "connection": own})
+check("a check after the wait passes and the connection is ready again", (result(tab, request_id) or {}).get("ok"))
+
+# A guest of the client's organization: no root site, no organization record, no OneDrive.
+microsoft.scenario(user="b", guest=True)
+answer, ended = ms_connect("client.example")
+need("a guest signs in to the client's organization", ended and ended["phase"] == "done")
+guest = ended["connection"]
+row = next(c for c in registry()["body"]["connections"] if c["id"] == guest)
+check("the guest connection is named from what the person typed and has an address that names no file", row["site"]["url"].startswith("https://login.microsoftonline.com/")
+      and "client.example" in row["displayName"])
+request_id = post({"type": "integration-check", "connection": guest})
+check("a check of the guest connection passes", (result(tab, request_id) or {}).get("ok"))
+request_id = post({"type": "integration-resources", "connection": guest})
+found = event(tab, lambda item: item.get("type") == "integration-resources" and item.get("requestId") == request_id)
+check("the lists of a guest have the sites and no OneDrive folders, and no error", found and not found["error"] and found["oneDriveFolders"] == []
+      and {x["name"] for x in found["sharepointSites"]} >= {"Delivery"})
+request_id = post({"type": "integrations-status", "microsoft": 1})
+check("the guest connection's state stays idle or ready", all(c["state"] in ("idle", "ready") for c in
+      (event(tab, lambda item: item.get("type") == "integrations-status" and item.get("requestId") == request_id) or {"connections": [{"state": "x"}]})["connections"] if c["id"] == guest))
+microsoft.scenario(user="a", guest=False)
+since = len(page_events(tab))
+request_id = post({"type": "integration-reconnect", "connection": guest})
+press(1, "reconnect")
+ended = event(tab, lambda item: item.get("type") == "integration-connect-progress" and item.get("phase") in ("done", "failed"), 40, since)
+check("a reconnect of a connection as another account is different-account", ended and ended["phase"] == "failed" and ended["error"]["code"] == "different-account")
+request_id = post({"type": "integration-sign-out", "connection": guest})
+press(1, "sign-out")
+result(tab, request_id)
 
 (INT / "adapter-build-test").write_text("185")
 stop_app()
