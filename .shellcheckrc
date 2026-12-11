@@ -1,0 +1,5 @@
+# Settings for shellcheck, read by .github/scripts/lint.sh.
+# The sim scripts have no shebang: run.sh sources them.
+shell=bash
+# The tests run their checks as strings (check "name" '...'), so shellcheck cannot see where a variable is read.
+disable=SC2034

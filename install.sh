@@ -513,7 +513,7 @@ login_github() {
     info "Log in with your GitHub password and 2FA."
     with_tty gh auth login -h github.com -p https -w ||
       fail "The GitHub login did not complete."
-    result=done
+    result="done"
   fi
   gh auth setup-git -h github.com ||
     fail "'gh auth setup-git' failed."
@@ -1617,8 +1617,8 @@ keychain_note() {
 
 # Stops with one plain message and the exact fix for the keychain problem. The installer never runs sudo and never
 # creates, deletes, or resets a keychain, and never changes the keychain search list.
-# Argument: the problem from keychain_problem.
-fail_keychain() {
+fail_keychain() { # Argument: the problem from keychain_problem.
+  # shellcheck disable=SC2088 # A name for the user in the printed commands, not a path.
   local login_keychain='~/Library/Keychains/login.keychain-db' keychains reason
   local warning="If a macOS window says \"Keychain Not Found\", click Cancel. Never click \"Reset To Defaults\": it replaces your login keychain."
   if [ "$1" = unlisted ]; then

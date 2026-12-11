@@ -1,6 +1,8 @@
 # Per-repo no-mistakes settings.
-# .github/workflows/ci.yml runs the same test command, so the pipeline and CI check the same things.
+# .github/workflows/ci.yml runs the same lint and test commands, so the pipeline and CI check the same things.
 commands:
+  # shellcheck on the shell scripts, swift-format on the Swift app (bug-finding rules), and the file-length check. CI runs the same script.
+  lint: '.github/scripts/lint.sh'
   # The PTY, the plugin scope of install.sh, install-app.sh on a simulated new Mac, the app's self-update, the update of
   # an installed app, and the app on a simulated new Mac. The app windows stay behind the other apps.
   # GitHub and the downloads are simulated; the real home folder is not used. app/release.sh (update part "release")

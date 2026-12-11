@@ -18,6 +18,20 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  lint:
+    name: Lint
+    # Same runner choice as the tests: swift-format comes with the Swift toolchain of the Mac.
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"macos-latest"') }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install shellcheck
+        run: command -v shellcheck >/dev/null || brew install shellcheck
+
+      - name: Lint
+        run: .github/scripts/lint.sh
+
   test:
     name: Tests
     # The repository variable CI_RUNS_ON picks the runner and must hold JSON. Unset, every PR (forks included)

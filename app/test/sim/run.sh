@@ -1329,7 +1329,7 @@ check "Run now runs zeus run for the rule in the workspace" \
 check "the run needs attention: a banner with its summary" 'wait_for "notify: automation banner Sim job health | 2 data jobs failed" 5'
 check "the pages get the run-started and run-ended events" \
   'sleep 1 && automation_event type=automation-run-started automation=a-5170abcd && automation_event type=automation-run-ended state=done'
-automation_run="$(ls "$AUTOMATION_RUNS" | grep '^r-' | sort | tail -1)"
+automation_run="$(cd "$AUTOMATION_RUNS" && ls -d r-* | sort | tail -1)"
 act "test-post:{\"type\":\"automation-open-chat\",\"automation\":\"a-5170abcd\",\"run\":\"$automation_run\"}"
 # The app writes the trace line when it starts the process; the simulated zeus writes zeus-starts only after node
 # starts, which can take seconds on a busy Mac. So wait for the zeus-starts line of that process.

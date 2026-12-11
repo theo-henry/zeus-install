@@ -1,0 +1,4 @@
+#!/bin/bash
+# Fast checks before each commit: shellcheck and the file-length ratchet. The full lint (with swift-format) runs in CI.
+# Turn it on once per clone: git config core.hooksPath .githooks
+exec "$(git rev-parse --show-toplevel)/.github/scripts/lint.sh" --fast
