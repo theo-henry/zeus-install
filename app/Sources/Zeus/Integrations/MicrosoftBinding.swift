@@ -78,12 +78,13 @@ enum MicrosoftBinding {
     static let providerName = "Microsoft 365"
     /// Entra authority of a sign-in without an organization: any work or school account.
     static let defaultAuthority = "organizations"
-    /// The Entra app registration of Apolix that Zeus signs in with (a public client with the redirect `http://localhost/integrations/callback`, any port).
-    /// Empty until Apolix IT has registered Zeus: release builds do not offer Microsoft 365 without it, and debug builds read
+    /// The Entra app registration of Apolix that Zeus signs in with (any organizational directory, the Mobile and desktop redirect
+    /// `http://localhost/integrations/callback` with any port, delegated `graphScopes`, administrator consent).
+    /// Empty until its ID is built in: release builds do not offer Microsoft 365 without it, and debug builds read
     /// `ZEUS_APP_TEST_MICROSOFT_CLIENT_ID`.
     static let builtInClientID = ""
     /// Apolix's directory (tenant) ID: with it an empty organization field signs in to Apolix. Entra refuses `organizations` for an app
-    /// registered for one directory only (AADSTS50194), and Apolix IT's registration was one directory when it was made.
+    /// registered for one directory only (AADSTS50194), so the built-in registration must accept any organizational directory.
     static let builtInTenantID = ""
 
     /// Delegated Graph permissions. `Files.Read.All` is for OneDrive folders (`/me/drive`); `Sites.Read.All` alone does not cover them.

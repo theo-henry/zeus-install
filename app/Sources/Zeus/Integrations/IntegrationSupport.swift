@@ -22,7 +22,7 @@ struct IntegrationConfig {
     var testAtlassianURL: URL?
     /// Debug builds: the stand-in origin of Microsoft sign-in, Graph and downloads (`ZEUS_APP_TEST_MICROSOFT_URL`).
     var testMicrosoftURL: URL? = nil
-    /// Debug builds: the Entra client ID of a test (`ZEUS_APP_TEST_MICROSOFT_CLIENT_ID`), for a live check before Apolix IT's ID is built in.
+    /// Debug builds: the Entra client ID of a test (`ZEUS_APP_TEST_MICROSOFT_CLIENT_ID`), for a live check before Apolix's ID is built in.
     var testMicrosoftClientID: String? = nil
     /// The program that turns a PDF into text: the app's own executable and its child-mode argument. nil: files cannot be read.
     var pdfTextCommand: (path: String, arguments: [String])? = nil
