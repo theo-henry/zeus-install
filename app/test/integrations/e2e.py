@@ -807,6 +807,9 @@ check("the adapter lists the SharePoint tools", {"sharepoint_search", "sharepoin
 answer, ended = ms_connect("https://client.example/x")
 check("an organization that is a link fails before the browser opens", ended and ended["phase"] == "failed"
       and ended["error"]["code"] == "invalid-organization" and not [c for c in microsoft.calls() if c["path"] == "/authorize"])
+answer, ended = ms_connect("client example")
+check("an organization with a space fails before the browser opens", ended and ended["phase"] == "failed"
+      and ended["error"]["code"] == "invalid-organization" and not [c for c in microsoft.calls() if c["path"] == "/authorize"])
 answer, ended = ms_connect("")
 need("an empty organization signs in to the consultant's own", ended and ended["phase"] == "done")
 own = ended["connection"]
@@ -875,6 +878,17 @@ check("the PDF was asked of Graph and the download got no bearer token", any(c["
       and all(c["auth"] == "" for c in microsoft.calls() if c["path"] == "/_dl/"))
 deck, error = tool(tab, "sharepoint_get_file", {"connection": own, "file": next(f["id"] for f in searched["files"] if f["name"] == "Acme deck.docx")})
 check("an Office file of a shared OneDrive folder is read although its web address is a viewer page", not error and "invoice milestones" in deck["text"])
+before = len(microsoft.calls())
+report, error = tool(tab, "sharepoint_get_file", {"connection": own, "file": next(f["id"] for f in searched["files"] if f["name"] == "Report.pdf")})
+report_calls = [c["path"] for c in microsoft.calls()[before:] if "ITEM3" in c["path"] and "content" in c["path"]]
+check("a PDF is downloaded as it is, not converted, and its text is read", not error and "Quarterly report on invoice volume" in report["text"]
+      and report_calls and all("format=pdf" not in path for path in report_calls))
+before = len(microsoft.calls())
+_, error = tool(tab, "sharepoint_get_file", {"connection": own, "file": "b!delivery:ITEM4"})
+check("an image is unsupported-file and its content is never fetched", error and error["code"] == "unsupported-file"
+      and [c for c in microsoft.calls()[before:] if "content" in c["path"]] == [])
+_, error = tool(tab, "sharepoint_get_file", {"connection": own, "file": "b!delivery:ITEM7"})
+check("a malformed PDF is file-unreadable through the real child process", error and error["code"] == "file-unreadable")
 microsoft.scenario(forbiddenItem=True)
 _, error = tool(tab, "sharepoint_get_file", {"connection": own, "file": next(f["id"] for f in searched["files"] if f["name"] == "Notes.txt")})
 check("a 403 on one file is file-not-found", error and error["code"] == "file-not-found")
@@ -898,6 +912,17 @@ check("a download redirect to a host that is not Microsoft's is refused", error 
 microsoft.scenario(redirectOffHost=False)
 _, error = tool(tab, "sharepoint_search", {"connection": client_connection, "text": "invoice"})
 check("the client's organization has no grant yet", error and error["code"] in ("out-of-grant", "no-connection"))
+# The client's organization is shared with a second project, and the first project's grant on the own organization stays as it was.
+request_id = post({"type": "integration-resources", "connection": client_connection, "microsoft": 1})
+client_found = event(tab, lambda item: item.get("type") == "integration-resources" and item.get("requestId") == request_id)
+client_site = next(x["id"] for x in client_found["sharepointSites"] if x["name"] == "Delivery")
+request_id = post({"type": "integration-grant", "connection": client_connection, "project": "beta", "sharepointSites": [client_site], "oneDriveFolders": []})
+press(1, "grant")
+check("Share grants a site of the client's organization to a second project", (result(tab, request_id) or {}).get("ok"))
+grants_now = {c["id"]: c["grants"] for c in registry()["body"]["connections"]}
+check("the client's grant belongs to the second project and the own grant of the first is unchanged",
+      [g["project"] for g in grants_now[client_connection]] == ["beta"] and [g["project"] for g in grants_now[own]] == ["acme"]
+      and [s["name"] for s in grants_now[own][0]["sharepointSites"]] == ["Delivery"] and [f["name"] for f in grants_now[own][0]["oneDriveFolders"]] == ["Clients/Acme"])
 _, error = tool(tab, "jira_search", {"connection": own, "text": "x"})
 check("a Jira tool on a Microsoft connection is refused", error is not None)
 

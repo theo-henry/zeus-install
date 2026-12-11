@@ -88,6 +88,10 @@ def build(tenant):
          "webUrl": web(tenant, "sites", "Delivery", "Shared Documents", "Notes.txt")},
         {"drive": "b!delivery", "id": "ITEM3", "name": "Report.pdf", "kind": "pdf", "text": "Quarterly report on invoice volume",
          "webUrl": web(tenant, "sites", "Delivery", "Shared Documents", "Report.pdf")},
+        {"drive": "b!delivery", "id": "ITEM4", "name": "Logo.png", "kind": "png", "text": "logo",
+         "webUrl": web(tenant, "sites", "Delivery", "Shared Documents", "Logo.png")},
+        {"drive": "b!delivery", "id": "ITEM7", "name": "Broken.pdf", "kind": "badpdf", "text": "broken",
+         "webUrl": web(tenant, "sites", "Delivery", "Shared Documents", "Broken.pdf")},
         {"drive": "b!finance", "id": "ITEM9", "name": "Budget.xlsx", "kind": "xlsx", "text": "Budget invoice totals",
          "webUrl": web(tenant, "sites", "Finance", "Shared Documents", "Budget.xlsx")},
         {"drive": "b!me", "id": "ITEM5", "name": "Acme brief.txt", "kind": "txt", "text": "Acme brief: invoice contacts.",
@@ -322,7 +326,9 @@ class Handler(BaseHTTPRequestHandler):
     def content(self, files, drive, item, query):
         for file in files:
             if file["drive"] == drive and file["id"] == item:
-                if query.get("format") == ["pdf"] or file["kind"] == "pdf":
+                if file["kind"] == "badpdf":
+                    data, ctype = b"%PDF-1.4\n1 0 obj << /Type /Catalog", "application/pdf"
+                elif query.get("format") == ["pdf"] or file["kind"] == "pdf":
                     data, ctype = pdf(file["text"]), "application/pdf"
                 else:
                     data, ctype = file["text"].encode(), "text/plain"

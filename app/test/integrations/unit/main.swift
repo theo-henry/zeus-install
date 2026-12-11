@@ -1055,6 +1055,7 @@ do {
     check("an empty organization is the person's own", (try? MicrosoftBinding.authority(organization: "  ")) == "organizations")
     check("a client domain is that organization, in lower case", (try? MicrosoftBinding.authority(organization: "Client.COM")) == "client.com")
     check("a tenant ID is that organization", (try? MicrosoftBinding.authority(organization: "22222222-2222-4222-8222-222222222222")) != nil)
+    check("a space inside is not an organization", throwsCode("invalid-organization") { _ = try MicrosoftBinding.authority(organization: "client .com") })
     check("a link or a path is not an organization", throwsCode("invalid-organization") { _ = try MicrosoftBinding.authority(organization: "https://client.com") }
           && throwsCode("invalid-organization") { _ = try MicrosoftBinding.authority(organization: "client.com/x") }
           && throwsCode("invalid-organization") { _ = try MicrosoftBinding.authority(organization: "common") })
@@ -1072,6 +1073,10 @@ do {
     check("a port, a user name and http are refused", !inside(delivery.url, "https://own.sharepoint.test:8443/sites/Delivery/x.docx")
           && !inside(delivery.url, "https://u@own.sharepoint.test/sites/Delivery/x.docx") && !inside(delivery.url, "http://own.sharepoint.test/sites/Delivery/x.docx"))
     check("another host is refused", !inside(delivery.url, "https://other.sharepoint.test/sites/Delivery/x.docx"))
+    check("a host in another case is the same host, and a sibling in another case is not inside",
+          inside(delivery.url, "https://OWN.SharePoint.TEST/sites/Delivery/x.docx") && !inside(delivery.url, "https://OWN.SharePoint.TEST/sites/DELIVERY2/x.docx"))
+    check("a control character or a backslash in the address is refused", !inside(delivery.url, host + "/sites/Delivery/x\u{0}.docx")
+          && !inside(delivery.url, host + "/sites/Delivery/a\nb.docx") && !inside(delivery.url, host + "/sites/Delivery/..\\Finance/x.docx"))
     check("the root site does not hold the sites below it", inside(root.url, host + "/Shared%20Documents/x.docx") && !inside(root.url, host + "/sites/Finance/x.docx")
           && !inside(root.url, host + "/personal/a/x.docx"))
     check("a folder holds its subfolders", inside(acme.url, acme.url + "/2026/brief.txt") && !inside(acme.url, "https://own-my.sharepoint.test/personal/a/Documents/Clients/Other/x.txt"))
