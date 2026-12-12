@@ -48,7 +48,10 @@ while IFS= read -r f; do
   lines=$(wc -l < "$f" | tr -d ' ')
   limit=$(limit_of "$f")
   if [ -z "$limit" ]; then
-    [ "$lines" -le "$CAP" ] || fail "$f has $lines lines; a new or unlisted file may have at most $CAP. Split it."
+    if [ "$lines" -gt "$CAP" ]; then
+      grown=1
+      fail "$f has $lines lines; a new or unlisted file may have at most $CAP. Split it."
+    fi
   elif [ "$lines" -gt "$limit" ]; then
     grown=1
     fail "$f has $lines lines; its limit is $limit, and the limit only goes down. Make it shorter."
