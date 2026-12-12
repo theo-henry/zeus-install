@@ -40,8 +40,8 @@
 #   --eu-status-line  used by the Zeus app before each EU session: EU gets the status line of Standard again
 #                (eu_mirror_status_line). Installs nothing else.
 
-# ShellCheck 0.11 reports SC2218 for helpers that are defined before main runs (0.10 does not). SC2030 and SC2031: eu_step hands the result of its subshell back through a file, on purpose.
-# shellcheck disable=SC2218,SC2030,SC2031
+# ShellCheck 0.11 reports SC2218 for helpers that are defined before main runs (0.10 does not).
+# shellcheck disable=SC2218
 set -euo pipefail
 
 ZEUS_REPO="theo-henry/zeus"
@@ -1521,8 +1521,8 @@ sign_in_google() {
 }
 
 # eu_step <function> <name>: runs one EU step in a subshell, so that its failure stops only that step. EU mode is for
-# some users only: a failed EU step never stops the Standard setup or the app install. The app reports the missing
-# parts when the user switches to EU mode (EUSetup.missing).
+# some users only: a failed EU step never stops the Standard setup or the app install. The app reports the missing parts when the user switches to EU mode (EUSetup.missing). The subshell hands its result back through a file, on purpose.
+# shellcheck disable=SC2030,SC2031
 eu_step() {
   local summary="$WORK_DIR/eu-step-summary" status line
   : >"$summary"
@@ -1545,7 +1545,7 @@ eu_step() {
   fi
 }
 
-# The EXIT trap of an EU step: a failed command without its own message (no fail) still reports the step as failed.
+# shellcheck disable=SC2031 # The EXIT trap of an EU step: a failed command without its own message (no fail) still reports the step as failed.
 eu_step_exit() {
   if [ "$1" -ne 0 ] && [ -z "$EU_STEP_REPORTED" ]; then
     fail "$EU_STEP could not be set up (exit code $1)." "See the output above."
