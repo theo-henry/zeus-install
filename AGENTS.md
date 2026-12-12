@@ -8,7 +8,7 @@ Read `CONTRIBUTING.md` for the workflow and `app/README.md` for the app.
 
 Run these from the repository root before you push:
 
-- `.github/scripts/lint.sh`: shellcheck, swift-format (bug-finding, import order and modern syntax; no layout rules), and the file-length check. Needs `shellcheck` on your path.
+- `.github/scripts/lint.sh`: shellcheck, swift-format (bug-finding, import order and modern syntax; no layout rules), and the file-length check. Needs `shellcheck` 0.10.0 on your path (the version CI uses).
 - `app/test/run-all.sh`: every test. It starts real test app copies and takes about 25-30 minutes.
 - `app/dev-bundle.sh`: builds `app/build/Zeus-dev.app`.
 

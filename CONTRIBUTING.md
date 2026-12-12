@@ -81,7 +81,7 @@ Lint the shell scripts and the Swift app, and check the file lengths:
 .github/scripts/lint.sh
 ```
 
-It needs `shellcheck` (`brew install shellcheck`) and the `swift format` command, which only the Swift 6 toolchain (Xcode 16 or later) includes.
+It needs `shellcheck` 0.10.0 (the version CI uses; a newer one adds checks that the code does not meet yet) and the `swift format` command, which only the Swift 6 toolchain (Xcode 16 or later) includes.
 `.swift-format` holds the rules: it checks for bugs, import order, and modern syntax, not layout.
 To run only the fast checks on the staged files before each commit, turn on the versioned hook once per clone:
 

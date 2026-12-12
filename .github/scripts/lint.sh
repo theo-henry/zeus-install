@@ -10,7 +10,7 @@ fast=0
 status=0
 
 if ! command -v shellcheck >/dev/null; then
-  echo "lint: shellcheck is not installed (brew install shellcheck)" >&2
+  echo "lint: shellcheck is not installed (use release 0.10.0 from github.com/koalaman/shellcheck, the version CI uses)" >&2
   exit 1
 fi
 
