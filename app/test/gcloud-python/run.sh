@@ -1,4 +1,6 @@
 #!/bin/bash
+# check runs its test, in single quotes, with eval: shellcheck does not see the variables and commands in it.
+# shellcheck disable=SC2016,SC2034,SC2317
 # Regression test of a gcloud that does not run with the Python of macOS (the test-build diagnosis of 2026-11-20): the
 # app started with its fallback PATH, which had only Python 3.9, and gcloud 593 (no Python of its own) stopped with
 # "gcloud failed to load ... Python 3.9". The Google sign-in then opened nothing and said "did not complete".

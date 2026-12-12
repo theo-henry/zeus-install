@@ -44,10 +44,10 @@ probe_has() { grep -qxF -- "$1" "$PROBE_OUT"; }
 
 # Called by the cleanup of run.sh: the vault and the test keychain go before the work folder.
 vault_cleanup() {
-  [ -n "${HOLDER_PID:-}" ] && kill "$HOLDER_PID" 2>/dev/null || true
-  [ -n "${LARGE_SERVER_PID:-}" ] && kill "$LARGE_SERVER_PID" 2>/dev/null || true
+  { [ -n "${HOLDER_PID:-}" ] && kill "$HOLDER_PID" 2>/dev/null; } || true
+  { [ -n "${LARGE_SERVER_PID:-}" ] && kill "$LARGE_SERVER_PID" 2>/dev/null; } || true
   if [ -n "${VAULT_REAL:-}" ] && mount | grep -qF " on $VAULT_REAL ("; then hdiutil detach -force "$VAULT_REAL" >/dev/null 2>&1 || true; fi
-  [ -n "${VAULT_KEYCHAIN:-}" ] && security delete-keychain "$VAULT_KEYCHAIN" >/dev/null 2>&1 || true
+  { [ -n "${VAULT_KEYCHAIN:-}" ] && security delete-keychain "$VAULT_KEYCHAIN" >/dev/null 2>&1; } || true
 }
 
 vault_scenario() {

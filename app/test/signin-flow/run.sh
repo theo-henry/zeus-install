@@ -1,4 +1,6 @@
 #!/bin/bash
+# check runs its test, in single quotes, with eval: shellcheck does not see the variables and commands in it.
+# shellcheck disable=SC2016,SC2034
 # Test of the Google sign-in step of install.sh in a terminal, with every cause of a failed sign-in: what the step asks,
 # and where it brings the user (the Google Cloud console or the sign-in again). It uses the simulated gcloud, curl, and open
 # of app/test/sim: no Google account is used, no window opens, and the home folder is a temporary one.

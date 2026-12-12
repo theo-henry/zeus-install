@@ -1,4 +1,6 @@
 #!/bin/bash
+# check runs its test, in single quotes, with eval: shellcheck does not see the variables and commands in it.
+# shellcheck disable=SC2034,SC2317
 # Unit test of the app update handoff (app/Sources/Zeus/UpdateHandoff.swift), without app copies: the stages, the legal
 # transitions, the role of a copy that starts, and the step of the waiting process (main.swift). Then the contract of
 # update.json between the app and install.sh: each side reads the stages that the other writes, the older fields stay

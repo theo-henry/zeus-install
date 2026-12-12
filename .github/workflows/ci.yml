@@ -18,6 +18,32 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  lint:
+    name: Lint
+    # Same runner choice as the tests: swift-format comes with the Swift toolchain of the Mac.
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"macos-latest"') }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      # A fixed version, so that the lint gives the same answer here and on a Mac that has this version (a newer
+      # shellcheck adds checks, for example SC2337, and would fail code that passes today). The checksums are the ones of the release files.
+      - name: Install shellcheck 0.10.0
+        run: |
+          version=v0.10.0
+          case "$(uname -m)" in
+            arm64) arch=aarch64; sha=bbd2f14826328eee7679da7221f2bc3afb011f6a928b848c80c321f6046ddf81 ;;
+            *) arch=x86_64; sha=ef27684f23279d112d8ad84e0823642e43f838993bbb8c0963db9b58a90464c2 ;;
+          esac
+          file="shellcheck-$version.darwin.$arch.tar.xz"
+          curl -fsSL -o "$RUNNER_TEMP/$file" "https://github.com/koalaman/shellcheck/releases/download/$version/$file"
+          echo "$sha  $RUNNER_TEMP/$file" | shasum -a 256 -c -
+          tar -xf "$RUNNER_TEMP/$file" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/shellcheck-$version" >> "$GITHUB_PATH"
+
+      - name: Lint
+        run: .github/scripts/lint.sh
+
   test:
     name: Tests
     # The repository variable CI_RUNS_ON picks the runner and must hold JSON. Unset, every PR (forks included)

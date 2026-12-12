@@ -1,4 +1,6 @@
 #!/bin/bash
+# check runs its test, in single quotes, with eval: shellcheck does not see the variables and commands in it.
+# shellcheck disable=SC2034,SC2317
 # Test of the step table of install.sh (STEP_TABLE) and of its "@@zeus" lines for the app:
 #   - the steps, their numbers, and their order in Terminal use, app mode, and --app-only;
 #   - main runs the steps in the order of the table (run_steps, run_install_step);

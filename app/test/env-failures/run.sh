@@ -1,4 +1,6 @@
 #!/bin/bash
+# check runs its test, in single quotes, with eval: shellcheck does not see the variables and commands in it.
+# shellcheck disable=SC2034
 # Test of the three environment failures of install.sh on a Mac that is not set up correctly, and of the
 # Macs that are set up correctly (they must not see any change):
 #   1. A folder of the user that root owns (~/.config, ~/.config/gh, ~/.npm, ~/.local, ~/.local/bin, ~/.claude):

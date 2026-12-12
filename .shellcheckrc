@@ -1,0 +1,5 @@
+# Settings for shellcheck, which reads this file by itself when it runs from the repository root.
+# The sim scripts have no shebang: run.sh sources them.
+shell=bash
+# lint.sh runs shellcheck without -x, because following every sourced file makes it much slower.
+disable=SC1091

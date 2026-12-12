@@ -1,4 +1,6 @@
 #!/bin/bash
+# check runs its test, in single quotes, with eval: shellcheck does not see the variables and commands in it.
+# shellcheck disable=SC2034
 # Regression test: install.sh adds every plugin and marketplace for the user (--scope user), so it never
 # changes the tracked .claude/settings.json of the Zeus folder. A change to that file stops
 # git pull --ff-only, and then Zeus cannot update itself.

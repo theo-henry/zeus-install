@@ -513,7 +513,7 @@ login_github() {
     info "Log in with your GitHub password and 2FA."
     with_tty gh auth login -h github.com -p https -w ||
       fail "The GitHub login did not complete."
-    result=done
+    result="done"
   fi
   gh auth setup-git -h github.com ||
     fail "'gh auth setup-git' failed."
@@ -1015,7 +1015,7 @@ install_gcloud() {
   local file="google-cloud-cli-$GCLOUD_VERSION-darwin-$arch.tar.gz"
   download "https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/$file" "$WORK_DIR/$file" "$sha256"
   mkdir -p "$WORK_DIR/gcloud"
-  tar -xzf "$WORK_DIR/$file" -C "$WORK_DIR/gcloud" && [ -x "$WORK_DIR/gcloud/google-cloud-sdk/bin/gcloud" ] ||
+  { tar -xzf "$WORK_DIR/$file" -C "$WORK_DIR/gcloud" && [ -x "$WORK_DIR/gcloud/google-cloud-sdk/bin/gcloud" ]; } ||
     fail "The Google Cloud CLI could not be unpacked."
   mv "$WORK_DIR/gcloud/google-cloud-sdk" "$GCLOUD_DIR" ||
     fail "The Google Cloud CLI could not be moved to ~/google-cloud-sdk."
@@ -1521,8 +1521,8 @@ sign_in_google() {
 }
 
 # eu_step <function> <name>: runs one EU step in a subshell, so that its failure stops only that step. EU mode is for
-# some users only: a failed EU step never stops the Standard setup or the app install. The app reports the missing
-# parts when the user switches to EU mode (EUSetup.missing).
+# some users only: a failed EU step never stops the Standard setup or the app install. The app reports the missing parts when the user switches to EU mode (EUSetup.missing). The subshell hands its result back through a file, on purpose.
+# shellcheck disable=SC2030,SC2031
 eu_step() {
   local summary="$WORK_DIR/eu-step-summary" status line
   : >"$summary"
@@ -1545,7 +1545,7 @@ eu_step() {
   fi
 }
 
-# The EXIT trap of an EU step: a failed command without its own message (no fail) still reports the step as failed.
+# shellcheck disable=SC2031 # The EXIT trap of an EU step: a failed command without its own message (no fail) still reports the step as failed.
 eu_step_exit() {
   if [ "$1" -ne 0 ] && [ -z "$EU_STEP_REPORTED" ]; then
     fail "$EU_STEP could not be set up (exit code $1)." "See the output above."
@@ -1617,8 +1617,8 @@ keychain_note() {
 
 # Stops with one plain message and the exact fix for the keychain problem. The installer never runs sudo and never
 # creates, deletes, or resets a keychain, and never changes the keychain search list.
-# Argument: the problem from keychain_problem.
-fail_keychain() {
+fail_keychain() { # Argument: the problem from keychain_problem.
+  # shellcheck disable=SC2088 # A name for the user in the printed commands, not a path.
   local login_keychain='~/Library/Keychains/login.keychain-db' keychains reason
   local warning="If a macOS window says \"Keychain Not Found\", click Cancel. Never click \"Reset To Defaults\": it replaces your login keychain."
   if [ "$1" = unlisted ]; then

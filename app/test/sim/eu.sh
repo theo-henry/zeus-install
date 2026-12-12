@@ -344,7 +344,7 @@ XML
   act test-handover-open:acme
   check "the app builds and scans the handover" 'wait_handover "phase=review" 20'
   app_root="$SANDBOX/Library/Application Support/Zeus/handover"
-  id="$(ls "$SANDBOX/Code/zeus/clients/acme/handoff" | head -1)"
+  id="$(find "$SANDBOX/Code/zeus/clients/acme/handoff" -mindepth 1 -maxdepth 1 | sed 's|.*/||' | sort | head -1)"
   check "the app builds the handover in its own folder, owner only, and nothing in the workspace" \
     '[ -f "$app_root/acme/$id/manifest.json" ] && [ -f "$app_root/acme/$id/files/work/view/spec.json" ] && [ "$(stat -f %Lp "$app_root")" = 700 ] && [ "$(ls "$SANDBOX/Code/zeus/clients/acme/handoff/$id")" = summary.md ]'
   check "build, scan, and pending run with the app folder, never a folder in the workspace" \

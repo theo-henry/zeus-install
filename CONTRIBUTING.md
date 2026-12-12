@@ -33,7 +33,7 @@ Do not put client data in an issue: no rows, values, screenshots, project names,
 
 4. Make the change and run the checks below.
    For a bug fix, first reproduce the problem, then verify that the fix stops it.
-   Add or update tests for changed behavior and update the related documentation.
+   Add or update tests as the test rule below says, and update the related documentation.
 5. Review your diff and commit the change.
 6. Push through the gate, with your feature branch name in place of `<branch>`:
 
@@ -75,6 +75,33 @@ The app tests start real test app copies behind your other windows.
 GitHub and installer downloads are simulated, and the tests use temporary home folders.
 Allow about 25-30 minutes on a busy Mac.
 
+Lint the shell scripts and the Swift app, and check the file lengths:
+
+```sh
+.github/scripts/lint.sh
+```
+
+It needs `shellcheck` 0.10.0 (the version CI uses; a newer one adds checks that the code does not meet yet) and the `swift format` command, which only the Swift 6 toolchain (Xcode 16 or later) includes.
+`.swift-format` holds the rules: it checks for bugs, import order, and modern syntax, not layout.
+To run only the fast checks on the staged files before each commit, turn on the versioned hook once per clone:
+
+```sh
+git config core.hooksPath .githooks
+```
+
+A new code file has at most 1,000 lines.
+Some files are longer now; `.github/file-length-ratchet.txt` lists them with limits that only go down.
+Lower a limit with `.github/scripts/check-file-length.sh --update` after you shorten a file, and split a file instead of raising its limit.
+
+### Test rule
+
+Write a test only for a stated intent or a reproduced bug.
+Name the intent, such as the issue or the behavior a person asked for, in the test.
+Test it end to end first, as close to how a person uses Zeus as the layer allows; go to a cheaper layer only when that layer sees the intent.
+Use realistic data, and make each test able to fail on a describable bug.
+Do not write a test that only checks that a document contains some words.
+Do not do test-driven development unless the maintainer asks.
+
 For a UI change, also use the changed screen and check the result yourself.
 See [app/README.md](app/README.md) for individual test commands, debug settings, and screenshot capture.
 
@@ -90,20 +117,21 @@ Each pull request must include:
   A check you did not run is not a passing check.
 - Screenshots for UI changes, with the old and new states when useful.
   Use test data and remove private information.
-- Tests for changed behavior and documentation that matches the result.
+- A test when the test rule asks for one, and documentation that matches the result.
 
 Do not submit a generated diff that you cannot explain or have not tested.
 Fix failing tests and review findings before asking for merge.
 
 ## Review and merge
 
-Each pull request runs two checks:
+Each pull request runs three checks:
 
+- `Lint`: `.github/scripts/lint.sh` on a macOS runner.
 - `Tests`: `app/test/run-all.sh` on a macOS runner.
 - `PR must be raised via no-mistakes`: the pull request body must have a completed no-mistakes attestation for the current head commit.
   Keep that attestation in the body when you edit the description.
 
 Only the maintainer merges pull requests.
-Before merge, a human reviewer must approve the change, review findings must be resolved, and both checks must pass for the latest commit.
+Before merge, a human reviewer must approve the change, review findings must be resolved, and all checks must pass for the latest commit.
 Passing automated checks does not replace human review.
 `.github/CODEOWNERS` makes the maintainer the owner of all files.
