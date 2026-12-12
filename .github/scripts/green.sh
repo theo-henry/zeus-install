@@ -12,8 +12,8 @@
 # neither behind nor ahead (it holds a commit that is not in main's history), it fails: a person must look.
 # GITHUB_TOKEN is not used for the push because a token cannot write a commit that changes a workflow file.
 #
-# red opens the issue labelled main-red, or adds a comment when one is open. It does nothing when green is already past
-# GITHUB_SHA: a newer commit passed, so this failure is superseded and must not reopen an issue that pass closed. clear closes the open issue, but only when
+# red opens the issue labelled main-red, or adds a comment when one is open. It does nothing when a later commit of main already has a
+# passing Tests job: that pass closed the issue, and this older failure (a rerun, for example) must not reopen it. clear closes the open issue, but only when
 # GITHUB_SHA is the tip of main: a pass of an older commit says nothing about the newer commit that failed.
 #
 # Environment:
@@ -72,13 +72,25 @@ open_issue() {
   gh issue list -R "$REPO" --label "$LABEL" --state open --json number --jq '.[0].number // empty'
 }
 
+# True when a later commit of main has a completed CI run whose Tests job passed. The Tests job is read, not the run or
+# green: the run also fails when the independent Move green job fails, and clear closes the issue on the Tests result.
+superseded() {
+  local id head relation passed
+  while read -r id head; do
+    if [ -z "$id" ] || [ "$head" = "$SHA" ]; then continue; fi
+    relation="$(gh api "repos/$REPO/compare/$SHA...$head" --jq .status 2>/dev/null || true)"
+    [ "$relation" = ahead ] || continue
+    passed="$(gh api "repos/$REPO/actions/runs/$id/jobs?per_page=100" --jq '[.jobs[] | select(.name == "Tests" and .conclusion == "success")] | length')"
+    [ "$passed" -gt 0 ] && return 0
+  done < <(gh api "repos/$REPO/actions/workflows/ci.yml/runs?branch=main&status=completed&per_page=30" \
+    --jq '.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch") | "\(.id) \(.head_sha)"')
+  return 1
+}
+
 red() {
-  local run="${ZEUS_RUN_URL:-}" n relation
-  # compare SHA...green is "ahead" when green holds commits past SHA, that is, a newer commit already passed. No green
-  # branch yet gives an error, and the failure then counts.
-  relation="$(gh api "repos/$REPO/compare/$SHA...green" --jq .status 2>/dev/null || true)"
-  if [ "$relation" = ahead ]; then
-    echo "green is past $SHA: a newer commit passed, so this failure is superseded."
+  local run="${ZEUS_RUN_URL:-}" n
+  if superseded; then
+    echo "A later commit has passing tests: the failure at $SHA is superseded."
     return 0
   fi
   n="$(open_issue)"

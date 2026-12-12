@@ -320,7 +320,7 @@ Drafts, pre-releases, and the other releases of the zeus repo are not used.
 CI keeps a `green` branch: the newest commit of `main` whose full tests passed.
 After the tests of a push to `main` pass, the `green` job fast-forwards `refs/heads/green` to the tested commit with a plain `git push` over SSH.
 It uses a write deploy key kept as the Actions secret `GREEN_DEPLOY_KEY`; it never forces, and it does nothing when `green` is already at or past the commit.
-When the tests of `main` fail, one issue with the label `main-red` opens (or gets a comment), and it closes when the tests pass at the tip of `main`. A failure of a commit that green has already passed is ignored.
+When the tests of `main` fail, one issue with the label `main-red` opens (or gets a comment), and it closes when the tests pass at the tip of `main`. A failure is ignored when a later commit of `main` already has a passing `Tests` job.
 Protect `green` with a ruleset that blocks deletion and force pushes; the job only fast-forwards, so it passes the rule.
 Pull requests run the fast test tier; pushes to `main` run the full tier.
 

@@ -73,7 +73,7 @@ app/test/run-all.sh fast
 The fast tier runs the script-level suites (PTY, plugin scope, installer steps, update checks, sign-in flows and more) and takes about 90 seconds.
 When you changed `app/`, also run `swift build` in `app/`, as the pull request check does.
 
-Run every test before a risky change, and as CI does on `main`:
+Run every test as CI does on `main`:
 
 ```sh
 app/test/run-all.sh

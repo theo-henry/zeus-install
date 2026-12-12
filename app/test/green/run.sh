@@ -124,7 +124,19 @@ check "the key file is under RUNNER_TEMP, mode 600, and is removed afterwards" \
 echo "main-red issue"
 export GITHUB_SHA="$C4" ZEUS_RUN_URL="https://example.test/runs/1"
 issues() { printf '%s\n' "$1" >"$FAKE/api/issues_owner_zeus_install_main_red_open.json"; }
-compare() { printf '{"status":"%s"}\n' "$2" >"$FAKE/api/repos_owner_zeus_install_compare_$1___green.json"; }
+runs() { # runs <id> <head sha>...: the completed CI runs of main, newest first, a push each
+  local id="$1" head json=""
+  shift
+  for head in "$@"; do
+    json+="{\"id\":$id,\"event\":\"push\",\"head_sha\":\"$head\"},"
+    id=$((id - 1))
+  done
+  printf '{"workflow_runs":[%s]}\n' "${json%,}" >"$FAKE/api/repos_owner_zeus_install_actions_workflows_ci_yml_runs_branch_main_status_completed_per_page_30.json"
+}
+compare() { printf '{"status":"%s"}\n' "$2" >"$FAKE/api/repos_owner_zeus_install_compare_$1___$3.json"; }
+tests_job() { # tests_job <run id> <conclusion of the Tests job>
+  printf '{"jobs":[{"name":"Tests","conclusion":"%s"},{"name":"Move green","conclusion":"failure"}]}\n' "$2" >"$FAKE/api/repos_owner_zeus_install_actions_runs_$1_jobs_per_page_100.json"
+}
 tip() { printf '{"sha":"%s"}\n' "$1" >"$FAKE/api/repos_owner_zeus_install_commits_main.json"; }
 issues '[]'
 : >"$FAKE/calls"
@@ -135,16 +147,27 @@ issues '[{"number":7}]'
 : >"$FAKE/calls"
 "$GREEN" red
 check "an issue is open: it gets a comment, no second issue" 'grep -q "^gh issue comment 7 " "$FAKE/calls" && ! grep -q "issue create" "$FAKE/calls"'
-compare "$C4" ahead
+NEWER=1111111111111111111111111111111111111111
+runs 20 "$NEWER" "$C4"
+compare "$C4" ahead "$NEWER"
+tests_job 20 success
 : >"$FAKE/calls"
 "$GREEN" red
-check "green is past the failed commit (a newer commit passed): no issue, no comment" '[ ! -s "$FAKE/calls" ]'
-issues '[]'
-: >"$FAKE/calls"
-compare "$C4" identical
+check "a later commit has a passing Tests job, though its Move green job failed: no issue, no comment" '[ ! -s "$FAKE/calls" ]'
+tests_job 20 failure
 "$GREEN" red
-check "green is not past the failed commit: the failure is reported" 'grep -q "^gh issue create" "$FAKE/calls"'
-rm -f "$FAKE/api/repos_owner_zeus_install_compare_"*
+check "the later commit's Tests job failed: the failure is still reported" 'grep -q "^gh issue comment 7 " "$FAKE/calls"'
+tests_job 20 success
+compare "$C4" diverged "$NEWER"
+: >"$FAKE/calls"
+"$GREEN" red
+check "the passing run is not of a later commit: the failure is reported" 'grep -q "^gh issue comment 7 " "$FAKE/calls"'
+runs 20 "$C4"
+compare "$C4" ahead "$NEWER"
+: >"$FAKE/calls"
+"$GREEN" red
+check "the only run is the failed commit itself: the failure is reported" 'grep -q "^gh issue comment 7 " "$FAKE/calls"'
+rm -f "$FAKE/api/repos_owner_zeus_install_compare_"* "$FAKE/api/repos_owner_zeus_install_actions_"*
 
 issues '[{"number":7}]'
 tip "$C4"
