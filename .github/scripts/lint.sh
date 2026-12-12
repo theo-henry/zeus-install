@@ -43,7 +43,7 @@ if [ "$fast" -eq 0 ]; then
   fi
   # swift-format cannot switch off its layout findings, so only the rules in .swift-format count: drop the layout ones.
   swift_out=$(swift format lint --configuration .swift-format -r -p app/Sources app/test 2>&1 |
-    grep -vE '\[(AddLines|Indentation|Spacing|TrailingComma|LineLength|RemoveLine)\]' || true)
+    grep -vE '\[(AddLines|Indentation|Spacing|TrailingComma|LineLength|RemoveLine|TrailingWhitespace|EndOfLineComment)\]' || true)
   if [ -n "$swift_out" ]; then
     echo "$swift_out" >&2
     echo "lint: swift-format found problems" >&2
