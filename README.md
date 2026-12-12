@@ -317,6 +317,12 @@ The app releases are in the private zeus repo, with tags `app-v<version>` and th
 The install line, step 15, and the self-update of the app use the newest of these releases.
 Drafts, pre-releases, and the other releases of the zeus repo are not used.
 
+CI keeps a `green` branch: the newest commit of `main` whose full tests passed.
+After the tests of a push to `main` pass, the `green` job fast-forwards `refs/heads/green` to the tested commit with a plain `git push` over SSH.
+It uses a write deploy key kept as the Actions secret `GREEN_DEPLOY_KEY`; it never forces, and it does nothing when `green` is already at or past the commit.
+When the tests of `main` fail, one issue with the label `main-red` opens (or gets a comment), and it closes when the tests pass at the tip of `main`.
+Pull requests run the fast test tier; pushes to `main` run the full tier.
+
 CI makes a release by itself.
 Each push to `main` runs the tests, and then the `release` job of `.github/workflows/ci.yml` finds the commit of the newest app release (in its notes).
 When `app/`, `install.sh`, or `install-app.sh` changed since that commit, the job runs `app/release.sh` on a GitHub-hosted macOS runner.

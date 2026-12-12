@@ -1,0 +1,147 @@
+#!/bin/bash
+# The checks are strings that check() evaluates later, so they are in single quotes.
+# shellcheck disable=SC2016,SC2034
+# Tests .github/scripts/green.sh: advance (a local bare repo stands in for the SSH remote), red, clear and gate (a fake
+# gh answers from files and records the commands that change something). Nothing goes to GitHub.
+#
+# Usage: app/test/green/run.sh
+set -euo pipefail
+
+TEST_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_DIR="$(cd "$TEST_DIR/../../.." && pwd)"
+GREEN="$REPO_DIR/.github/scripts/green.sh"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/zeus-green.XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT
+
+FAILURES=0
+pass() { printf '  \033[32mPASS\033[0m %s\n' "$1"; }
+fail() { printf '  \033[31mFAIL\033[0m %s\n' "$1"; FAILURES=$((FAILURES + 1)); }
+check() {
+  if eval "$2"; then pass "$1"; else fail "$1"; fi
+}
+
+command -v jq >/dev/null 2>&1 || { echo "jq is not installed." >&2; exit 1; }
+
+# The fake gh: "gh api <path> --jq <filter>" and "gh issue list ... --jq <filter>" run jq on a file of $FAKE/api; other
+# commands are written to $FAKE/calls, with their stdin.
+FAKE="$WORK/fake"
+mkdir -p "$FAKE/bin" "$FAKE/api"
+cat >"$FAKE/bin/gh" <<'GH_END'
+#!/bin/bash
+if [ "$1" = api ] || { [ "$1" = issue ] && [ "$2" = list ]; }; then
+  name="issues"; [ "$1" = api ] && name="tip"
+  file="$FAKE/api/$name.json"
+  [ -f "$file" ] || { echo "fake gh: no answer for $*" >&2; exit 1; }
+  while [ "$#" -gt 0 ]; do
+    if [ "$1" = --jq ]; then jq -r "$2" "$file"; exit; fi
+    shift
+  done
+  cat "$file"
+  exit
+fi
+printf 'gh %s\n' "$*" >>"$FAKE/calls"
+case " $* " in *" --body-file - "*) sed 's/^/| /' >>"$FAKE/calls" ;; esac
+GH_END
+chmod +x "$FAKE/bin/gh"
+export FAKE PATH="$FAKE/bin:$PATH"
+export GITHUB_REPOSITORY="owner/zeus-install"
+unset GH_TOKEN PR_LABELS ZEUS_RUN_URL GREEN_DEPLOY_KEY
+
+# main: c1 .. c4, where c3 changes a workflow file. Another history gives a commit that is not in main's.
+GIT="$WORK/work"
+REMOTE="$WORK/remote.git"
+git init -q --bare "$REMOTE"
+git init -q "$GIT"
+git -C "$GIT" config user.email test@example.com
+git -C "$GIT" config user.name test
+commit() { # commit <file>
+  mkdir -p "$GIT/$(dirname "$1")"
+  echo "$RANDOM" >>"$GIT/$1"
+  git -C "$GIT" add -A
+  git -C "$GIT" commit -q -m "change $1"
+  git -C "$GIT" rev-parse HEAD
+}
+C1="$(commit a.txt)"
+C2="$(commit b.txt)"
+C3="$(commit .github/workflows/ci.yml)"
+C4="$(commit c.txt)"
+git -C "$GIT" checkout -q -b other "$C1"
+OTHER="$(commit other.txt)"
+git -C "$GIT" checkout -q -
+export ZEUS_GREEN_REMOTE="$REMOTE"
+green_ref() { git -C "$REMOTE" rev-parse --verify -q refs/heads/green || echo none; }
+advance() { (cd "$GIT" && GITHUB_SHA="$1" RUNNER_TEMP="$WORK/temp" "$GREEN" advance 2>&1); }
+mkdir -p "$WORK/temp"
+
+echo "advance"
+OUT="$(advance "$C1")"
+check "no green yet: green is created at the tested commit" '[ "$(green_ref)" = "$C1" ]'
+OUT="$(advance "$C2")"
+check "green behind: it moves forward to the tested commit" '[ "$(green_ref)" = "$C2" ]'
+OUT="$(advance "$C3")"
+check "a commit that changes a workflow file moves green too" '[ "$(green_ref)" = "$C3" ]'
+OUT="$(advance "$C3")"
+check "green equals the tested commit: skipped" '[ "$(green_ref)" = "$C3" ] && [[ "$OUT" == *"nothing to do"* ]]'
+OUT="$(advance "$C4")"
+OUT="$(advance "$C2")"
+check "green is past the tested commit: it does not move back" '[ "$(green_ref)" = "$C4" ] && [[ "$OUT" == *"nothing to do"* ]]'
+rc=0
+OUT="$(advance "$OTHER")" || rc=$?
+check "green and the tested commit have diverged: it fails and green stays (never forced)" '[ "$rc" -ne 0 ] && [ "$(green_ref)" = "$C4" ] && [[ "$OUT" == *"never forces"* ]]'
+rc=0
+OUT="$(cd "$GIT" && GITHUB_SHA="$C4" RUNNER_TEMP="$WORK/temp" ZEUS_GREEN_REMOTE="" "$GREEN" advance 2>&1)" || rc=$?
+check "no deploy key and no test remote: it fails with a message" '[ "$rc" -ne 0 ] && [[ "$OUT" == *GREEN_DEPLOY_KEY* ]]'
+
+# With a key, git is run with ssh -i <key file> from RUNNER_TEMP; a fake ssh records the file and its mode.
+cat >"$FAKE/bin/ssh" <<'SSH_END'
+#!/bin/bash
+key=""
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = -i ]; then key="$2"; fi
+  shift
+done
+printf '%s %s\n' "$key" "$(stat -f %Lp "$key")" >"$FAKE/ssh-key"
+exit 1
+SSH_END
+chmod +x "$FAKE/bin/ssh"
+rm -f "$FAKE/ssh-key"
+(cd "$GIT" && GITHUB_SHA="$C4" RUNNER_TEMP="$WORK/temp" GREEN_DEPLOY_KEY="not a real key" ZEUS_GREEN_REMOTE="ssh://git@example.invalid/x.git" GIT_SSH="$FAKE/bin/ssh" "$GREEN" advance >/dev/null 2>&1) || true
+check "the key file is under RUNNER_TEMP, mode 600, and is removed afterwards" \
+  '[ -f "$FAKE/ssh-key" ] && read -r path mode <"$FAKE/ssh-key" && [[ "$path" == "$WORK/temp/"* ]] && [ "$mode" = 600 ] && [ ! -e "$path" ]'
+
+echo "main-red issue"
+export GITHUB_SHA="$C4" ZEUS_RUN_URL="https://example.test/runs/1"
+printf '[]\n' >"$FAKE/api/issues.json"
+: >"$FAKE/calls"
+"$GREEN" red
+check "no open issue: one main-red issue is created with the commit and run link" \
+  'grep -q "^gh issue create .*--label main-red" "$FAKE/calls" && grep -q "| .*$C4" "$FAKE/calls" && grep -q "| https://example.test/runs/1" "$FAKE/calls" && ! grep -q "issue comment" "$FAKE/calls"'
+printf '[{"number":7}]\n' >"$FAKE/api/issues.json"
+: >"$FAKE/calls"
+"$GREEN" red
+check "an issue is open: it gets a comment, no second issue" 'grep -q "^gh issue comment 7 " "$FAKE/calls" && ! grep -q "issue create" "$FAKE/calls"'
+
+printf '{"sha":"%s"}\n' "$C4" >"$FAKE/api/tip.json"
+: >"$FAKE/calls"
+GITHUB_SHA="$C4" "$GREEN" clear
+check "tests pass at the tip of main: the open issue is closed" 'grep -q "^gh issue close 7 " "$FAKE/calls"'
+: >"$FAKE/calls"
+GITHUB_SHA="$C3" "$GREEN" clear
+check "tests pass at an older commit than the tip: the issue stays open" '[ ! -s "$FAKE/calls" ]'
+printf '[]\n' >"$FAKE/api/issues.json"
+: >"$FAKE/calls"
+GITHUB_SHA="$C4" "$GREEN" clear
+check "no open issue: nothing is closed" '[ ! -s "$FAKE/calls" ]'
+
+echo "gate"
+check "no open issue: a pull request passes" '"$GREEN" gate >/dev/null'
+printf '[{"number":7}]\n' >"$FAKE/api/issues.json"
+check "an issue is open: a pull request without labels fails" '! PR_LABELS="[]" "$GREEN" gate >/dev/null'
+check "an issue is open: other labels do not pass it" '! PR_LABELS="[\"bug\"]" "$GREEN" gate >/dev/null'
+check "an issue is open: the fix-forward label passes it" 'PR_LABELS="[\"bug\",\"fix-forward\"]" "$GREEN" gate >/dev/null'
+
+if [ "$FAILURES" -gt 0 ]; then
+  echo "$FAILURES checks failed."
+  exit 1
+fi
+echo "All checks passed."

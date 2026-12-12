@@ -64,16 +64,25 @@ app/dev-bundle.sh
 The output is `app/build/Zeus-dev.app`.
 The first build downloads the whisper.cpp framework with the checksum in `app/Package.swift`.
 
-Run the test command used by both [no-mistakes](.no-mistakes.yaml) and [CI](.github/workflows/ci.yml):
+Run the test command used by both [no-mistakes](.no-mistakes.yaml) and the pull request check of [CI](.github/workflows/ci.yml):
+
+```sh
+app/test/run-all.sh fast
+```
+
+The fast tier runs the script-level suites (PTY, plugin scope, installer steps, update checks, sign-in flows and more) and takes about 90 seconds.
+When you changed `app/`, also run `swift build` in `app/`, as the pull request check does.
+
+Run every test before a risky change, and as CI does on `main`:
 
 ```sh
 app/test/run-all.sh
 ```
 
-It tests the PTY, plugin scope, app installation, self-update, upgrades, and the app on a simulated new Mac.
-The app tests start real test app copies behind your other windows.
+The full tier adds the suites that start real test app copies behind your other windows: automations, release build, self-update, upgrades, the integrations app test, and the app on a simulated new Mac.
 GitHub and installer downloads are simulated, and the tests use temporary home folders.
 Allow about 25-30 minutes on a busy Mac.
+A new test folder needs a row in `app/test/run-all.sh` with its tier: `fast` for a script-level suite, `full` for one that starts the app.
 
 Lint the shell scripts and the Swift app, and check the file lengths:
 
@@ -127,7 +136,8 @@ Fix failing tests and review findings before asking for merge.
 Each pull request runs three checks:
 
 - `Lint`: `.github/scripts/lint.sh` on a macOS runner.
-- `Tests`: `app/test/run-all.sh` on a macOS runner.
+- `Tests`: `app/test/run-all.sh fast` and, when `app/` changed, a debug `swift build`, on a macOS runner.
+- `No main-red issue is open`: fails while an open `main-red` issue says the tests of `main` fail, unless the pull request has the label `fix-forward`.
 - `PR must be raised via no-mistakes`: the pull request body must have a completed no-mistakes attestation for the current head commit.
   Keep that attestation in the body when you edit the description.
 
