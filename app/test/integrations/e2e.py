@@ -171,15 +171,10 @@ def sessions():
 
 
 def started_tab(name):
-    """The first tab after a new start of the app, once its adapter connects and its chat page loads.
-
-    The app ignores an integration message from a tab whose chat page has not loaded ("message ignored"), so a message
-    posted before then is lost. The adapter can connect first: on GitHub's macOS runner the page loaded a second later.
-    """
+    """The first tab once its adapter connects and its chat page loads: the app ignores a message a page posts before it loads."""
     need(name, wait_trace(r"adapter of session \d+ connected", 40))
-    tab = sessions()[0]
-    need("its chat page loads", wait_trace(rf"page loaded: http://127\.0\.0\.1:\d+/chat/{tab}", 30))
-    return tab
+    need("its chat page loads", wait_trace(rf"page loaded: http://127\.0\.0\.1:\d+/chat/{sessions()[0]}", 30))
+    return sessions()[0]
 
 
 def page_events(launcher):
