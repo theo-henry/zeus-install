@@ -74,13 +74,17 @@ open_issue() {
 }
 
 # Is the failure at SHA superseded by a later pass? Returns 0 when it is, 1 when nothing later passed, and 2 when the
-# lookup is incomplete (a failed read, or more than 100 completed runs since SHA), so a lookup problem is never taken
+# lookup is incomplete (a failed read, or 100 completed runs that never reach SHA or an older commit), so a lookup problem is never taken
 # for "no recovery". Two kinds of evidence count:
 #   - green is ahead of SHA: a later commit passed and green moved.
 #   - a later commit of main has a completed CI run whose Tests job passed. The Tests job is read as well because the
 #     run also fails when the independent Move green job fails, while clear closes the issue on the Tests result.
 superseded() {
-  local id head relation passed list count=0 seen=0
+  local id head relation passed list tip count=0 seen=0
+  # The run that reports the failure is not in the completed list, so a failure at the tip of main cannot be found
+  # there. Nothing is later than the tip: no recovery, whatever the history holds.
+  tip="$(gh api "repos/$REPO/commits/main" --jq .sha)" || return 2
+  if [ "$tip" = "$SHA" ]; then return 1; fi
   relation="$(gh api "repos/$REPO/compare/$SHA...green" --jq .status 2>/dev/null || true)"
   [ "$relation" = ahead ] && return 0
   list="$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?branch=main&status=completed&per_page=100" \
@@ -88,9 +92,10 @@ superseded() {
   while read -r id head; do
     if [ -z "$id" ]; then continue; fi
     count=$((count + 1))
-    # The newest run is first, so the runs before the run of SHA are the later commits.
+    # The newest run is first. Main is linear, so the first run that is SHA or an ancestor of it ends the later commits.
     if [ "$head" = "$SHA" ]; then seen=1; break; fi
     relation="$(gh api "repos/$REPO/compare/$SHA...$head" --jq .status 2>/dev/null)" || return 2
+    if [ "$relation" = behind ] || [ "$relation" = identical ]; then seen=1; break; fi
     [ "$relation" = ahead ] || continue
     passed="$(gh api "repos/$REPO/actions/runs/$id/jobs?per_page=100" --jq '[.jobs[] | select(.name == "Tests" and .conclusion == "success")] | length')" || return 2
     [ "$passed" -gt 0 ] && return 0

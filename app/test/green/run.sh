@@ -138,17 +138,26 @@ tests_job() { # tests_job <run id> <conclusion of the Tests job>
   printf '{"jobs":[{"name":"Tests","conclusion":"%s"},{"name":"Move green","conclusion":"failure"}]}\n' "$2" >"$FAKE/api/repos_owner_zeus_install_actions_runs_$1_jobs_per_page_100.json"
 }
 tip() { printf '{"sha":"%s"}\n' "$1" >"$FAKE/api/repos_owner_zeus_install_commits_main.json"; }
+NEWER=1111111111111111111111111111111111111111
 issues '[]'
-runs 20 "$C4"
+tip "$C4"
 : >"$FAKE/calls"
 "$GREEN" red
 check "no open issue: one main-red issue is created with the commit and run link" \
   'grep -q "^gh issue create .*--label main-red" "$FAKE/calls" && grep -q "| .*$C4" "$FAKE/calls" && grep -q "| https://example.test/runs/1" "$FAKE/calls" && ! grep -q "issue comment" "$FAKE/calls"'
+old=()
+for ((n = 0; n < 100; n++)); do old+=("3333333333333333333333333333333333333333"); done
+runs 500 "${old[@]}"
+issues '[]'
+: >"$FAKE/calls"
+"$GREEN" red
+check "a first failure at the tip of main, with 100 older completed runs: reported, not a lookup error" 'grep -q "^gh issue create" "$FAKE/calls"'
+rm -f "$FAKE/api/repos_owner_zeus_install_actions_"*
 issues '[{"number":7}]'
 : >"$FAKE/calls"
 "$GREEN" red
 check "an issue is open: it gets a comment, no second issue" 'grep -q "^gh issue comment 7 " "$FAKE/calls" && ! grep -q "issue create" "$FAKE/calls"'
-NEWER=1111111111111111111111111111111111111111
+tip "$NEWER"
 runs 20 "$NEWER" "$C4"
 compare "$C4" ahead "$NEWER"
 tests_job 20 success
@@ -168,6 +177,13 @@ compare "$C4" ahead "$NEWER"
 : >"$FAKE/calls"
 "$GREEN" red
 check "the only run is the failed commit itself: the failure is reported" 'grep -q "^gh issue comment 7 " "$FAKE/calls"'
+runs 500 "$NEWER" "$C3" "${old[@]:0:98}"
+compare "$C4" ahead "$NEWER"
+compare "$C4" behind "$C3"
+tests_job 500 failure
+: >"$FAKE/calls"
+"$GREEN" red
+check "the history reaches an older commit than the failed one: no later pass, the failure is reported without scanning on" 'grep -q "^gh issue comment 7 " "$FAKE/calls"'
 
 # Green ahead of the failed commit is evidence of its own, with no run lookup at all.
 rm -f "$FAKE/api/repos_owner_zeus_install_actions_"*
