@@ -131,7 +131,7 @@ runs() { # runs <id> <head sha>...: the completed CI runs of main, newest first,
     json+="{\"id\":$id,\"event\":\"push\",\"head_sha\":\"$head\"},"
     id=$((id - 1))
   done
-  printf '{"workflow_runs":[%s]}\n' "${json%,}" >"$FAKE/api/repos_owner_zeus_install_actions_workflows_ci_yml_runs_branch_main_status_completed_per_page_30.json"
+  printf '{"workflow_runs":[%s]}\n' "${json%,}" >"$FAKE/api/repos_owner_zeus_install_actions_workflows_ci_yml_runs_branch_main_status_completed_per_page_100.json"
 }
 compare() { printf '{"status":"%s"}\n' "$2" >"$FAKE/api/repos_owner_zeus_install_compare_$1___$3.json"; }
 tests_job() { # tests_job <run id> <conclusion of the Tests job>
@@ -139,6 +139,7 @@ tests_job() { # tests_job <run id> <conclusion of the Tests job>
 }
 tip() { printf '{"sha":"%s"}\n' "$1" >"$FAKE/api/repos_owner_zeus_install_commits_main.json"; }
 issues '[]'
+runs 20 "$C4"
 : >"$FAKE/calls"
 "$GREEN" red
 check "no open issue: one main-red issue is created with the commit and run link" \
@@ -167,6 +168,36 @@ compare "$C4" ahead "$NEWER"
 : >"$FAKE/calls"
 "$GREEN" red
 check "the only run is the failed commit itself: the failure is reported" 'grep -q "^gh issue comment 7 " "$FAKE/calls"'
+
+# Green ahead of the failed commit is evidence of its own, with no run lookup at all.
+rm -f "$FAKE/api/repos_owner_zeus_install_actions_"*
+compare "$C4" ahead green
+: >"$FAKE/calls"
+"$GREEN" red
+check "green is ahead of the failed commit: ignored, even when the run list cannot be read" '[ ! -s "$FAKE/calls" ]'
+rm -f "$FAKE/api/repos_owner_zeus_install_compare_"*
+
+# An incomplete lookup is not "no recovery": the issue is left alone and the job fails.
+runs 20 "$NEWER" "$C4"
+compare "$C4" ahead "$NEWER"
+rm -f "$FAKE/api/repos_owner_zeus_install_actions_runs_"*
+: >"$FAKE/calls"
+rc=0
+"$GREEN" red >/dev/null 2>&1 || rc=$?
+check "the Tests job of a later run cannot be read: the job fails and the issue is not changed" '[ "$rc" -ne 0 ] && [ ! -s "$FAKE/calls" ]'
+rm -f "$FAKE/api/repos_owner_zeus_install_actions_"* "$FAKE/api/repos_owner_zeus_install_compare_"*
+rc=0
+: >"$FAKE/calls"
+"$GREEN" red >/dev/null 2>&1 || rc=$?
+check "the run list cannot be read: the job fails and the issue is not changed" '[ "$rc" -ne 0 ] && [ ! -s "$FAKE/calls" ]'
+many=()
+for ((n = 0; n < 100; n++)); do many+=("2222222222222222222222222222222222222222"); done
+runs 500 "${many[@]}"
+compare "$C4" diverged "${many[0]}"
+: >"$FAKE/calls"
+rc=0
+"$GREEN" red >/dev/null 2>&1 || rc=$?
+check "100 later runs and none of the failed commit: the lookup is incomplete, the job fails" '[ "$rc" -ne 0 ] && [ ! -s "$FAKE/calls" ]'
 rm -f "$FAKE/api/repos_owner_zeus_install_compare_"* "$FAKE/api/repos_owner_zeus_install_actions_"*
 
 issues '[{"number":7}]'

@@ -12,8 +12,9 @@
 # neither behind nor ahead (it holds a commit that is not in main's history), it fails: a person must look.
 # GITHUB_TOKEN is not used for the push because a token cannot write a commit that changes a workflow file.
 #
-# red opens the issue labelled main-red, or adds a comment when one is open. It does nothing when a later commit of main already has a
-# passing Tests job: that pass closed the issue, and this older failure (a rerun, for example) must not reopen it. clear closes the open issue, but only when
+# red opens the issue labelled main-red, or adds a comment when one is open. It does nothing when green is ahead of GITHUB_SHA or a later
+# commit of main already has a passing Tests job: that pass closed the issue, and this older failure (a rerun, for
+# example) must not reopen it. When it cannot tell, it fails and leaves the issue as it is. clear closes the open issue, but only when
 # GITHUB_SHA is the tip of main: a pass of an older commit says nothing about the newer commit that failed.
 #
 # Environment:
@@ -72,26 +73,42 @@ open_issue() {
   gh issue list -R "$REPO" --label "$LABEL" --state open --json number --jq '.[0].number // empty'
 }
 
-# True when a later commit of main has a completed CI run whose Tests job passed. The Tests job is read, not the run or
-# green: the run also fails when the independent Move green job fails, and clear closes the issue on the Tests result.
+# Is the failure at SHA superseded by a later pass? Returns 0 when it is, 1 when nothing later passed, and 2 when the
+# lookup is incomplete (a failed read, or more than 100 completed runs since SHA), so a lookup problem is never taken
+# for "no recovery". Two kinds of evidence count:
+#   - green is ahead of SHA: a later commit passed and green moved.
+#   - a later commit of main has a completed CI run whose Tests job passed. The Tests job is read as well because the
+#     run also fails when the independent Move green job fails, while clear closes the issue on the Tests result.
 superseded() {
-  local id head relation passed
+  local id head relation passed list count=0 seen=0
+  relation="$(gh api "repos/$REPO/compare/$SHA...green" --jq .status 2>/dev/null || true)"
+  [ "$relation" = ahead ] && return 0
+  list="$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?branch=main&status=completed&per_page=100" \
+    --jq '.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch") | "\(.id) \(.head_sha)"')" || return 2
   while read -r id head; do
-    if [ -z "$id" ] || [ "$head" = "$SHA" ]; then continue; fi
-    relation="$(gh api "repos/$REPO/compare/$SHA...$head" --jq .status 2>/dev/null || true)"
+    if [ -z "$id" ]; then continue; fi
+    count=$((count + 1))
+    # The newest run is first, so the runs before the run of SHA are the later commits.
+    if [ "$head" = "$SHA" ]; then seen=1; break; fi
+    relation="$(gh api "repos/$REPO/compare/$SHA...$head" --jq .status 2>/dev/null)" || return 2
     [ "$relation" = ahead ] || continue
-    passed="$(gh api "repos/$REPO/actions/runs/$id/jobs?per_page=100" --jq '[.jobs[] | select(.name == "Tests" and .conclusion == "success")] | length')"
+    passed="$(gh api "repos/$REPO/actions/runs/$id/jobs?per_page=100" --jq '[.jobs[] | select(.name == "Tests" and .conclusion == "success")] | length')" || return 2
     [ "$passed" -gt 0 ] && return 0
-  done < <(gh api "repos/$REPO/actions/workflows/ci.yml/runs?branch=main&status=completed&per_page=30" \
-    --jq '.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch") | "\(.id) \(.head_sha)"')
+  done <<<"$list"
+  if [ "$seen" -eq 0 ] && [ "$count" -ge 100 ]; then return 2; fi
   return 1
 }
 
 red() {
   local run="${ZEUS_RUN_URL:-}" n
-  if superseded; then
+  local rc=0
+  superseded || rc=$?
+  if [ "$rc" -eq 0 ]; then
     echo "A later commit has passing tests: the failure at $SHA is superseded."
     return 0
+  elif [ "$rc" -eq 2 ]; then
+    echo "::error title=Main-red lookup incomplete::Could not tell whether a later commit passed, so the main-red issue was not changed. Run this job again." >&2
+    exit 1
   fi
   n="$(open_issue)"
   if [ -n "$n" ]; then
