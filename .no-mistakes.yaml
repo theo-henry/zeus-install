@@ -3,10 +3,8 @@
 commands:
   # shellcheck on the shell scripts, swift-format on the Swift app (bug-finding, import order and modern syntax), and the file-length check. CI runs the same script.
   lint: '.github/scripts/lint.sh'
-  # The PTY, the plugin scope of install.sh, install-app.sh on a simulated new Mac, the app's self-update, the update of
-  # an installed app, and the app on a simulated new Mac. The app windows stay behind the other apps.
-  # GitHub and the downloads are simulated; the real home folder is not used. app/release.sh (update part "release")
-  # builds for two architectures and is left out.
-  test: 'app/test/run-all.sh'
-# The app tests launch real app copies and take about 25-30 minutes on a busy Mac.
+  # The fast tier: the script-level suites (PTY, plugin scope, installer steps, update checks, sign-in flows). Pull
+  # requests run the same tier in CI. The full tier (app/test/run-all.sh) also starts real app copies, takes about
+  # 25-30 minutes on a busy Mac, and runs in CI on main. app/release.sh (update part "release") is left out.
+  test: 'app/test/run-all.sh fast'
 # no-mistakes reads the test agent budget (test_agent_timeout) only from the machine config ~/.no-mistakes/config.yaml.

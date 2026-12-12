@@ -57,9 +57,27 @@ jobs:
           # app/build.sh numbers the build with the commit count.
           fetch-depth: 0
 
-      # Keep this command the same as commands.test in .no-mistakes.yaml.
-      - name: Test
-        run: app/test/run-all.sh
+      # A pull request runs the fast tier (the script-level suites, about 90 s) and a debug build when app/ changed.
+      # A push to main and a manual run run the full tier, which also starts real app copies.
+      # The fast tier is the same command as commands.test in .no-mistakes.yaml.
+      - name: Test (fast tier)
+        if: github.event_name == 'pull_request'
+        run: app/test/run-all.sh fast
+
+      - name: Build the debug app
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if git diff --quiet "origin/$BASE_REF"...HEAD -- app/; then
+            echo "app/ did not change: no build."
+          else
+            cd app && swift build
+          fi
+
+      - name: Test (full tier)
+        if: github.event_name != 'pull_request'
+        run: app/test/run-all.sh full
 
   release:
     name: Release the app
@@ -71,3 +89,47 @@ jobs:
     uses: ./.github/workflows/release-app.yml
     secrets:
       ZEUS_RELEASE_TOKEN: ${{ secrets.ZEUS_RELEASE_TOKEN }}
+
+  # green is the newest commit of main whose full tests passed. It runs on a hosted Linux runner: it only needs git and
+  # the deploy key, which never goes to the self-hosted Mac. A run that waits in the queue behind a newer one finds
+  # green past its commit and does nothing.
+  green:
+    name: Move green
+    needs: test
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fast-forward green to the tested commit
+        env:
+          GREEN_DEPLOY_KEY: ${{ secrets.GREEN_DEPLOY_KEY }}
+        run: .github/scripts/green.sh advance
+
+  # One main-red issue while the tests of main fail; it closes at the next pass at the tip of main.
+  main-red:
+    name: Main-red issue
+    needs: test
+    if: always() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && needs.test.result != 'cancelled' && needs.test.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ZEUS_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Open or update the main-red issue
+        if: needs.test.result == 'failure'
+        run: .github/scripts/green.sh red
+
+      - name: Close the main-red issue
+        if: needs.test.result == 'success'
+        run: .github/scripts/green.sh clear
