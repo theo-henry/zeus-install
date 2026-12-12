@@ -17,7 +17,7 @@ fi
 # Tracked files with a .sh name or a shell shebang; with --fast only the staged ones, so a commit stays quick.
 # Run them in parallel: install.sh alone is slow.
 if [ "$fast" -eq 1 ]; then
-  list_files() { git diff --cached --name-only --diff-filter=ACM; }
+  list_files() { git diff --cached --name-only --diff-filter=ACMR; }
 else
   list_files() { git ls-files; }
 fi
@@ -41,9 +41,11 @@ if [ "$fast" -eq 0 ]; then
     echo "lint: the swift format command needs the Swift 6 toolchain (Xcode 16 or later)" >&2
     exit 1
   fi
-  # swift-format cannot switch off its layout findings, so only the rules in .swift-format count: drop the layout ones.
+  # swift-format cannot switch off its layout findings (Indentation, Spacing, TrailingWhitespace, ...), so keep only
+  # the findings of the rules that .swift-format turns on, and any line that names no rule (a parse error).
+  rules=$(sed -n 's/^ *"\([A-Za-z]*\)": true,\{0,1\}$/\1/p' .swift-format | paste -sd'|' -)
   swift_out=$(swift format lint --configuration .swift-format -r -p app/Sources app/test 2>&1 |
-    grep -vE '\[(AddLines|Indentation|Spacing|TrailingComma|LineLength|RemoveLine|TrailingWhitespace|EndOfLineComment)\]' || true)
+    grep -E "\\[($rules)\\]|error:" || true)
   if [ -n "$swift_out" ]; then
     echo "$swift_out" >&2
     echo "lint: swift-format found problems" >&2
