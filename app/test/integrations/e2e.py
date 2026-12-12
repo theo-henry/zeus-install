@@ -170,6 +170,18 @@ def sessions():
     return re.findall(r"session (\d+) started", trace())
 
 
+def started_tab(name):
+    """The first tab after a new start of the app, once its adapter connects and its chat page loads.
+
+    The app ignores an integration message from a tab whose chat page has not loaded ("message ignored"), so a message
+    posted before then is lost. The adapter can connect first: on GitHub's macOS runner the page loaded a second later.
+    """
+    need(name, wait_trace(r"adapter of session \d+ connected", 40))
+    tab = sessions()[0]
+    need("its chat page loads", wait_trace(rf"page loaded: http://127\.0\.0\.1:\d+/chat/{tab}", 30))
+    return tab
+
+
 def page_events(launcher):
     path = STATE / f"page-events-{launcher}.jsonl"
     if not path.exists():
@@ -690,9 +702,7 @@ subprocess.run(["security", "add-generic-password", "-s", SERVICE, "-a", f"conne
                 str(KEYCHAIN)], check=True)
 (STATE / "project").write_text("acme")
 start_app("keychain", {"ZEUS_APP_TEST_KEYCHAIN_NO_UI": "1"})
-need("the app starts again", wait_trace(r"adapter of session \d+ connected", 40))
-tab = sessions()[0]
-wait_trace(rf"page loaded: http://127\.0\.0\.1:\d+/chat/{tab}", 30)
+tab = started_tab("the app starts again")
 before = len(standin.tool_calls())
 _, error = tool(tab, "jira_get_issue", {"connection": connection, "issue": "ALPHA-1"})
 check("a Keychain item that macOS does not give is keychain-unavailable", error and error["code"] == "keychain-unavailable"
@@ -700,9 +710,7 @@ check("a Keychain item that macOS does not give is keychain-unavailable", error 
 stop_app()
 subprocess.run(["security", "lock-keychain", str(KEYCHAIN)], check=True)
 start_app("locked", {"ZEUS_APP_TEST_KEYCHAIN_NO_UI": "1"})
-need("the app starts with a locked keychain", wait_trace(r"adapter of session \d+ connected", 40))
-tab = sessions()[0]
-wait_trace(rf"page loaded: http://127\.0\.0\.1:\d+/chat/{tab}", 30)
+tab = started_tab("the app starts with a locked keychain")
 current = status(tab)
 check("a locked keychain shows keychain-unavailable for the registry, never damaged", current and current["registry"]["state"] == "keychain-unavailable")
 _, error = tool(tab, "jira_get_issue", {"connection": connection, "issue": "ALPHA-1"})
@@ -774,8 +782,7 @@ MS_CLIENT = "00000000-1111-4222-8333-444444444444"
 (STATE / "project").write_text("acme")
 start_app("microsoft", {"ZEUS_APP_TEST_PROVIDERS": "atlassian,microsoft", "ZEUS_APP_TEST_MICROSOFT_URL": microsoft.url,
                         "ZEUS_APP_TEST_MICROSOFT_CLIENT_ID": MS_CLIENT})
-need("the app starts again for Microsoft", wait_trace(r"adapter of session \d+ connected", 40))
-tab = sessions()[0]
+tab = started_tab("the app starts again for Microsoft")
 
 
 def ms_status(flag=True):
@@ -794,7 +801,6 @@ def ms_connect(organization, expect="done"):
     return answer, ended
 
 
-status(tab)
 old = ms_status(flag=False)
 check("a page that does not say microsoft:1 hears nothing of Microsoft", old and [p["id"] for p in old["providers"]] == ["atlassian"]
       and "sharepoint.read" not in old["capabilities"])
@@ -984,8 +990,7 @@ result(tab, request_id)
 stop_app()
 start_app("microsoft-old", {"ZEUS_APP_TEST_PROVIDERS": "atlassian,microsoft", "ZEUS_APP_TEST_MICROSOFT_URL": microsoft.url,
                             "ZEUS_APP_TEST_MICROSOFT_CLIENT_ID": MS_CLIENT})
-need("the app starts again with an older adapter", wait_trace(r"adapter of session \d+ connected", 40))
-tab = sessions()[0]
+tab = started_tab("the app starts again with an older adapter")
 listing, _ = tool(tab, "list_connections")
 check("an adapter before build 186 hears of no Microsoft connection", listing and all(c["provider"] != "microsoft" for c in listing["connections"]))
 _, error = tool(tab, "sharepoint_search", {"connection": own, "text": "invoice"})
