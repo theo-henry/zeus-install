@@ -42,10 +42,16 @@ if [ "$fast" -eq 0 ]; then
     exit 1
   fi
   # swift-format cannot switch off its layout findings (Indentation, Spacing, TrailingWhitespace, ...), so keep only
-  # the findings of the rules that .swift-format turns on, and any line that names no rule (a parse error).
-  rules=$(sed -n 's/^ *"\([A-Za-z]*\)": true,\{0,1\}$/\1/p' .swift-format | paste -sd'|' -)
+  # the findings of the rules that .swift-format turns on, and every line that names no rule (a parse error, an unknown rule).
+  rules=$(sed -n 's/^ *"\([A-Za-z]*\)" *: *true,\{0,1\} *$/\1/p' .swift-format | paste -sd'|' -)
+  if [ -z "$rules" ]; then
+    echo "lint: no enabled rule found in .swift-format" >&2
+    exit 1
+  fi
+  # awk reads the rule list from the environment: a backslash in a -v value would be interpreted twice.
   swift_out=$(swift format lint --configuration .swift-format -r -p app/Sources app/test 2>&1 |
-    grep -E "\\[($rules)\\]|error:" || true)
+    RULES="$rules" awk '$0 ~ "\\[(" ENVIRON["RULES"] ")\\]" { print; next } NF && $0 !~ /\[[A-Za-z]+\]/ { print }' |
+    awk '!seen[$0]++')
   if [ -n "$swift_out" ]; then
     echo "$swift_out" >&2
     echo "lint: swift-format found problems" >&2
