@@ -6,16 +6,15 @@
 #   .github/scripts/green.sh advance     (in a checkout of the tested commit with the full history)
 #   .github/scripts/green.sh red         (the tests of main failed)
 #   .github/scripts/green.sh clear       (the tests of main passed)
-#   .github/scripts/green.sh gate        (a pull request: fail while a main-red issue is open)
 #
 # advance fast-forwards refs/heads/green to GITHUB_SHA with a plain git push over SSH and the write deploy key in
 # GREEN_DEPLOY_KEY. It never forces, and it does nothing when green is already at or past GITHUB_SHA. When green is
 # neither behind nor ahead (it holds a commit that is not in main's history), it fails: a person must look.
 # GITHUB_TOKEN is not used for the push because a token cannot write a commit that changes a workflow file.
 #
-# red opens the issue labelled main-red, or adds a comment when one is open. clear closes the open issue, but only when
+# red opens the issue labelled main-red, or adds a comment when one is open. It does nothing when green is already past
+# GITHUB_SHA: a newer commit passed, so this failure is superseded and must not reopen an issue that pass closed. clear closes the open issue, but only when
 # GITHUB_SHA is the tip of main: a pass of an older commit says nothing about the newer commit that failed.
-# gate fails when the issue is open, unless the pull request has the label fix-forward (PR_LABELS, JSON array).
 #
 # Environment:
 #   GITHUB_REPOSITORY   this repo (default theo-henry/zeus-install).
@@ -23,14 +22,13 @@
 #   RUNNER_TEMP         where the key file goes (the key never goes into the checkout).
 #   GREEN_DEPLOY_KEY    the private key of the write deploy key (advance).
 #   ZEUS_GREEN_REMOTE   the remote to push to (tests set it; default git@github.com:$GITHUB_REPOSITORY.git).
-#   GH_TOKEN            a token with issues write (red, clear) or read (gate).
+#   GH_TOKEN            a token with issues write (red, clear).
 #   ZEUS_RUN_URL        the URL of this workflow run, for the issue text.
 set -euo pipefail
 
 REPO="${GITHUB_REPOSITORY:-theo-henry/zeus-install}"
 SHA="${GITHUB_SHA:-}"
 LABEL=main-red
-FIX_LABEL=fix-forward
 
 advance() {
   [ -n "$SHA" ] || { echo "green: GITHUB_SHA is not set" >&2; exit 1; }
@@ -75,7 +73,14 @@ open_issue() {
 }
 
 red() {
-  local run="${ZEUS_RUN_URL:-}" n
+  local run="${ZEUS_RUN_URL:-}" n relation
+  # compare SHA...green is "ahead" when green holds commits past SHA, that is, a newer commit already passed. No green
+  # branch yet gives an error, and the failure then counts.
+  relation="$(gh api "repos/$REPO/compare/$SHA...green" --jq .status 2>/dev/null || true)"
+  if [ "$relation" = ahead ]; then
+    echo "green is past $SHA: a newer commit passed, so this failure is superseded."
+    return 0
+  fi
   n="$(open_issue)"
   if [ -n "$n" ]; then
     gh issue comment "$n" -R "$REPO" --body-file - <<BODY
@@ -90,7 +95,6 @@ The tests of main failed at ${SHA}.
 ${run}
 
 green stays at the last commit whose tests passed. This issue closes when the tests pass at the tip of main.
-Pull requests fail the main-red check until it is closed, unless they have the label ${FIX_LABEL}: a fix goes in with that label.
 BODY
 }
 
@@ -106,28 +110,12 @@ clear_issue() {
   gh issue close "$n" -R "$REPO" --comment "The tests of main pass at ${SHA}."
 }
 
-gate() {
-  local n
-  n="$(open_issue)"
-  if [ -z "$n" ]; then
-    echo "No main-red issue is open."
-    return 0
-  fi
-  if printf '%s' "${PR_LABELS:-[]}" | jq -e --arg l "$FIX_LABEL" 'index($l) != null' >/dev/null; then
-    echo "Issue #$n is open, and this pull request has the label $FIX_LABEL."
-    return 0
-  fi
-  echo "::error title=Main is red::Issue #$n says the tests of main fail. Merge a fix with the label $FIX_LABEL first."
-  exit 1
-}
-
 case "${1:-}" in
   advance) advance ;;
   red) red ;;
   clear) clear_issue ;;
-  gate) gate ;;
   *)
-    echo "usage: .github/scripts/green.sh advance|red|clear|gate" >&2
+    echo "usage: .github/scripts/green.sh advance|red|clear" >&2
     exit 2
     ;;
 esac

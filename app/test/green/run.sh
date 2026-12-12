@@ -1,7 +1,7 @@
 #!/bin/bash
 # The checks are strings that check() evaluates later, so they are in single quotes.
 # shellcheck disable=SC2016,SC2034
-# Tests .github/scripts/green.sh: advance (a local bare repo stands in for the SSH remote), red, clear and gate (a fake
+# Tests .github/scripts/green.sh: advance (a local bare repo stands in for the SSH remote), red and clear (a fake
 # gh answers from files and records the commands that change something). Nothing goes to GitHub.
 #
 # Usage: app/test/green/run.sh
@@ -22,15 +22,27 @@ check() {
 
 command -v jq >/dev/null 2>&1 || { echo "jq is not installed." >&2; exit 1; }
 
-# The fake gh: "gh api <path> --jq <filter>" and "gh issue list ... --jq <filter>" run jq on a file of $FAKE/api; other
-# commands are written to $FAKE/calls, with their stdin.
+# The fake gh answers a read only for the exact request: "gh api <path> --jq ..." from $FAKE/api/<path>.json, and
+# "gh issue list -R <repo> --label <label> --state <state> --json ..." from $FAKE/api/issues_<repo>_<label>_<state>.json.
+# Any other read fails, so a wrong repo, label, state or endpoint cannot get an answer. Other commands are written to
+# $FAKE/calls, with their stdin.
 FAKE="$WORK/fake"
 mkdir -p "$FAKE/bin" "$FAKE/api"
 cat >"$FAKE/bin/gh" <<'GH_END'
 #!/bin/bash
-if [ "$1" = api ] || { [ "$1" = issue ] && [ "$2" = list ]; }; then
-  name="issues"; [ "$1" = api ] && name="tip"
-  file="$FAKE/api/$name.json"
+safe() { printf '%s' "$1" | tr -c 'A-Za-z0-9' '_'; }
+file=""
+if [ "$1" = api ]; then
+  file="$FAKE/api/$(safe "$2").json"
+elif [ "$1" = issue ] && [ "$2" = list ]; then
+  repo="" label="" state=""
+  args=("$@")
+  for ((i = 0; i < ${#args[@]}; i++)); do
+    case "${args[$i]}" in -R) repo="${args[$((i + 1))]}" ;; --label) label="${args[$((i + 1))]}" ;; --state) state="${args[$((i + 1))]}" ;; esac
+  done
+  file="$FAKE/api/issues_$(safe "$repo")_$(safe "$label")_$(safe "$state").json"
+fi
+if [ -n "$file" ]; then
   [ -f "$file" ] || { echo "fake gh: no answer for $*" >&2; exit 1; }
   while [ "$#" -gt 0 ]; do
     if [ "$1" = --jq ]; then jq -r "$2" "$file"; exit; fi
@@ -45,7 +57,7 @@ GH_END
 chmod +x "$FAKE/bin/gh"
 export FAKE PATH="$FAKE/bin:$PATH"
 export GITHUB_REPOSITORY="owner/zeus-install"
-unset GH_TOKEN PR_LABELS ZEUS_RUN_URL GREEN_DEPLOY_KEY
+unset GH_TOKEN ZEUS_RUN_URL GREEN_DEPLOY_KEY
 
 # main: c1 .. c4, where c3 changes a workflow file. Another history gives a commit that is not in main's.
 GIT="$WORK/work"
@@ -111,34 +123,41 @@ check "the key file is under RUNNER_TEMP, mode 600, and is removed afterwards" \
 
 echo "main-red issue"
 export GITHUB_SHA="$C4" ZEUS_RUN_URL="https://example.test/runs/1"
-printf '[]\n' >"$FAKE/api/issues.json"
+issues() { printf '%s\n' "$1" >"$FAKE/api/issues_owner_zeus_install_main_red_open.json"; }
+compare() { printf '{"status":"%s"}\n' "$2" >"$FAKE/api/repos_owner_zeus_install_compare_$1___green.json"; }
+tip() { printf '{"sha":"%s"}\n' "$1" >"$FAKE/api/repos_owner_zeus_install_commits_main.json"; }
+issues '[]'
 : >"$FAKE/calls"
 "$GREEN" red
 check "no open issue: one main-red issue is created with the commit and run link" \
   'grep -q "^gh issue create .*--label main-red" "$FAKE/calls" && grep -q "| .*$C4" "$FAKE/calls" && grep -q "| https://example.test/runs/1" "$FAKE/calls" && ! grep -q "issue comment" "$FAKE/calls"'
-printf '[{"number":7}]\n' >"$FAKE/api/issues.json"
+issues '[{"number":7}]'
 : >"$FAKE/calls"
 "$GREEN" red
 check "an issue is open: it gets a comment, no second issue" 'grep -q "^gh issue comment 7 " "$FAKE/calls" && ! grep -q "issue create" "$FAKE/calls"'
+compare "$C4" ahead
+: >"$FAKE/calls"
+"$GREEN" red
+check "green is past the failed commit (a newer commit passed): no issue, no comment" '[ ! -s "$FAKE/calls" ]'
+issues '[]'
+: >"$FAKE/calls"
+compare "$C4" identical
+"$GREEN" red
+check "green is not past the failed commit: the failure is reported" 'grep -q "^gh issue create" "$FAKE/calls"'
+rm -f "$FAKE/api/repos_owner_zeus_install_compare_"*
 
-printf '{"sha":"%s"}\n' "$C4" >"$FAKE/api/tip.json"
+issues '[{"number":7}]'
+tip "$C4"
 : >"$FAKE/calls"
 GITHUB_SHA="$C4" "$GREEN" clear
 check "tests pass at the tip of main: the open issue is closed" 'grep -q "^gh issue close 7 " "$FAKE/calls"'
 : >"$FAKE/calls"
 GITHUB_SHA="$C3" "$GREEN" clear
 check "tests pass at an older commit than the tip: the issue stays open" '[ ! -s "$FAKE/calls" ]'
-printf '[]\n' >"$FAKE/api/issues.json"
+issues '[]'
 : >"$FAKE/calls"
 GITHUB_SHA="$C4" "$GREEN" clear
 check "no open issue: nothing is closed" '[ ! -s "$FAKE/calls" ]'
-
-echo "gate"
-check "no open issue: a pull request passes" '"$GREEN" gate >/dev/null'
-printf '[{"number":7}]\n' >"$FAKE/api/issues.json"
-check "an issue is open: a pull request without labels fails" '! PR_LABELS="[]" "$GREEN" gate >/dev/null'
-check "an issue is open: other labels do not pass it" '! PR_LABELS="[\"bug\"]" "$GREEN" gate >/dev/null'
-check "an issue is open: the fix-forward label passes it" 'PR_LABELS="[\"bug\",\"fix-forward\"]" "$GREEN" gate >/dev/null'
 
 if [ "$FAILURES" -gt 0 ]; then
   echo "$FAILURES checks failed."

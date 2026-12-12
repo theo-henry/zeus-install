@@ -81,7 +81,7 @@ app/test/run-all.sh
 
 The full tier adds the suites that start real test app copies behind your other windows: automations, release build, self-update, upgrades, the integrations app test, and the app on a simulated new Mac.
 GitHub and installer downloads are simulated, and the tests use temporary home folders.
-Allow about 25-30 minutes on a busy Mac.
+Allow about 25-30 minutes on a busy Mac. CI runs it on `main` after each merge; you need it locally only for a change that touches the app-launching suites.
 A new test folder needs a row in `app/test/run-all.sh` with its tier: `fast` for a script-level suite, `full` for one that starts the app.
 
 Lint the shell scripts and the Swift app, and check the file lengths:
@@ -137,7 +137,6 @@ Each pull request runs three checks:
 
 - `Lint`: `.github/scripts/lint.sh` on a macOS runner.
 - `Tests`: `app/test/run-all.sh fast` and, when `app/` changed, a debug `swift build`, on a macOS runner.
-- `No main-red issue is open`: fails while an open `main-red` issue says the tests of `main` fail, unless the pull request has the label `fix-forward`.
 - `PR must be raised via no-mistakes`: the pull request body must have a completed no-mistakes attestation for the current head commit.
   Keep that attestation in the body when you edit the description.
 
